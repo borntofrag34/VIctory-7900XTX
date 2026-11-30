@@ -4194,6 +4194,32 @@ fn joins_asked() -> (usize, usize) {
     (parts, lists)
 }
 
+/// Whether the joined parts of a submission ([`joins`]) go to the queue in
+/// one call, and not in a call each (`VICTORY_PARTS_ONE_CALL`, on; `=0`: a
+/// call for each part, as before; A/B-able by that name).
+///
+/// A call's boundary costs the card time whatever is in the call (mich0206
+/// measured 27 us for each on an RX 7600 and 67 calls a frame: their
+/// 2cc6fa38, `VICTORY_PART_CALLS`). Where a boundary was, the part's first
+/// list now runs behind a wait for all work, recorded at the start of its
+/// prelude ([`HostList::prelude`]): what the parts before it wrote is done
+/// and seen before it, as a call of its own had it.
+///
+/// Read once for a submission (`Host::submit`).
+fn parts_one_call() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_PARTS_ONE_CALL") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_PARTS_ONE_CALL").is_none_or(|v| v != "0"))
+}
+
+/// Since the last frame-rate line, of submissions sent ahead: the calls to
+/// the queue, the lists in them, and the waits for all work recorded where
+/// a call began before ([`parts_one_call`]).
+static QUEUE_CALLS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
 /// `VICTORY_JOIN_PARTS_DRAWS=<n>` (read here; unset: parts are joined whatever
 /// the frame is): parts are joined only after a frame that ran `n` draws or
 /// more.
@@ -7203,11 +7229,18 @@ impl Host {
             batch.refresh_ahead(runs, |list, i| own.as_ref().is_some_and(|own| own.takes(list, i)));
         }
         stage.next("submit: the lists' steps");
-        #[cfg_attr(not(feature = "diagnostics"), allow(clippy::unused_enumerate_index))]
-        for (_run, list) in runs.iter().enumerate() {
+        // Asked once: the parts' waits and the calls go one way.
+        let one_call = late && !parts.is_empty() && parts_one_call();
+        for (run, list) in runs.iter().enumerate() {
             let uploads = list.run_deferred(&mut batch, &air, |i| own.as_ref().is_some_and(|own| own.takes(list, i)));
             firsts.push(lists.len());
-            if let Some(prelude) = list.prelude(&uploads) {
+            // Where another part begins and no call does: a wait for all
+            // work in front of it.
+            let wait = one_call && run > 0 && parts.contains(&run);
+            if wait {
+                QUEUE_CALLS[2].fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(prelude) = list.prelude(&uploads, wait) {
                 #[cfg(feature = "diagnostics")]
                 marks.push((lists.len(), crate::copystat::Timed::Prelude));
                 lists.push(Some(prelude));
@@ -7217,7 +7250,7 @@ impl Host {
                 lists.len(),
                 match &own {
                     Some(own) if std::ptr::eq(own.list(), *list) => crate::copystat::Timed::Steps,
-                    _ => crate::copystat::Timed::Title(_run),
+                    _ => crate::copystat::Timed::Title(run),
                 },
             ));
             lists.push(list.list.cast().ok());
@@ -7315,7 +7348,10 @@ impl Host {
                 lists.push(Some(behind));
                 firsts.iter_mut().for_each(|first| *first += 1);
             }
-            let cuts: Vec<usize> = parts.iter().filter_map(|&n| firsts.get(n).copied()).collect();
+            // (In one call: each part's first list waits for all work.)
+            let cuts: Vec<usize> = if one_call { Vec::new() } else { parts.iter().filter_map(|&n| firsts.get(n).copied()).collect() };
+            QUEUE_CALLS[0].fetch_add(cuts.len() as u64 + 1, Ordering::Relaxed);
+            QUEUE_CALLS[1].fetch_add(lists.len() as u64, Ordering::Relaxed);
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;
@@ -8348,8 +8384,11 @@ impl HostList {
     /// colour twin it first copies the side the list uses as it finds it
     /// from the other, if a list submitted earlier left it behind. For
     /// title-written textures refreshed on this submission (`uploads`), it
-    /// records `CopyTextureRegion` right before the list runs.
-    fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, bool)]) -> Option<ID3D12CommandList> {
+    /// records `CopyTextureRegion` right before the list runs. With `wait`
+    /// all of it comes behind a wait for all work, and there is a prelude
+    /// also where it has nothing else to do: the list is the first of a
+    /// part that has no call to the queue of its own ([`parts_one_call`]).
+    fn prelude(&self, uploads: &[(crate::texture::PreludeUpload, bool)], wait: bool) -> Option<ID3D12CommandList> {
         const COPY_DEST: u32 = 0x400;
         const COPY_SOURCE: u32 = 0x800;
         let host_state = |state: u32| D3D12_RESOURCE_STATES(state as i32);
@@ -8407,7 +8446,7 @@ impl HostList {
                     barriers.push(transition(&copy.texture, host_state(real), host_state(*first)));
                 }
             }
-            if barriers.is_empty() {
+            if barriers.is_empty() && !wait {
                 return None;
             }
         } else {
@@ -8484,7 +8523,7 @@ impl HostList {
                 (real != *first)
                     .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
             }));
-            if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() {
+            if barriers.is_empty() && syncs.is_empty() && uploads.is_empty() && !wait {
                 return None;
             }
         }
@@ -8505,6 +8544,9 @@ impl HostList {
         let recorded = unsafe {
             allocator.Reset().and_then(|()| {
                 list.Reset(allocator, None)?;
+                if wait && let Some(host) = host() {
+                    place::wait_for_all(host, list);
+                }
                 if !aliasing.is_empty() {
                     list.ResourceBarrier(aliasing);
                 }
@@ -11428,6 +11470,16 @@ impl Meter {
                          (VICTORY_CARD_BATCH=0: every span a pass; now {})",
                         if rehash_runs() { "on" } else { "off" },
                         if card_batch() { "on" } else { "off" }
+                    );
+                }
+            }
+            {
+                let [calls, lists, waits] = [0, 1, 2].map(|i| QUEUE_CALLS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+                if calls > 0.0 {
+                    tracing::info!(
+                        "submissions sent ahead per frame: {calls:.1} calls to the queue for {lists:.0} lists, {waits:.1} waits for all \
+                         work where a call began before (VICTORY_PARTS_ONE_CALL=0: a call for each joined part; now {})",
+                        if parts_one_call() { "on" } else { "off" }
                     );
                 }
             }
