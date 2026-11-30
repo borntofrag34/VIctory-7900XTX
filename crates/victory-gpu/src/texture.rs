@@ -158,6 +158,13 @@ unsafe impl Send for Through {}
 // SAFETY: as above.
 unsafe impl Sync for Through {}
 
+/// Whether [`alias`] copies again when the list uploaded the view from title
+/// memory before (`VICTORY_ALIAS_AFTER_UPLOAD=0`: not, as before).
+fn alias_after_upload() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_AFTER_UPLOAD").is_none_or(|v| v != "0"))
+}
+
 /// The copy buffers of [`alias`], by the placed view's texture.
 static THROUGH: Mutex<Option<HashMap<usize, Arc<Through>>>> = Mutex::new(None);
 
@@ -270,7 +277,13 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             }
         }
     };
+    // An upload of the view from title memory earlier in the list has
+    // taken its first use already: only a copy from the source the card
+    // writes is what the program reads (the R9G9B9E5 light read as the
+    // title's bytes). n-romanovich/NVIctory 19a45d19 (their PR #1241).
+    // `VICTORY_ALIAS_AFTER_UPLOAD=0`: the first use alone, as before.
     let first = list.first_use(placed as usize);
+    let first = if alias_after_upload() { list.alias_source_changed(to, from) } else { first };
     // The source's first use in the list records nothing (its prelude
     // brings it to the state); a use in another way since the last copy
     // shows as a change of state.

@@ -2787,6 +2787,9 @@ struct Deferred {
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
     /// Textures whose contents the list brings up to date.
     textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
+    /// The last card-written source copied into each host texture of a
+    /// view placed in its memory ([`HostList::alias_source_changed`]).
+    texture_aliases: std::collections::HashMap<usize, usize>,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
     /// bytes.
     writes: Vec<(usize, crate::queue::Written, usize)>,
@@ -2853,6 +2856,7 @@ impl Deferred {
         self.gpu_written.clear();
         self.filled.clear();
         self.textures.clear();
+        self.texture_aliases.clear();
         self.writes.clear();
         self.backs.clear();
         self.back_wanted.clear();
@@ -8390,6 +8394,13 @@ impl HostList {
     /// about `key` (a texture to bring up to date).
     pub(crate) fn first_use(&self, key: usize) -> bool {
         self.deferred().textures.insert(key)
+    }
+
+    /// Whether `source` was not the last texture copied into `view` by this
+    /// list since the reset (`crate::texture::alias`), and notes it was.
+    pub(crate) fn alias_source_changed(&self, view: &ID3D12Resource, source: &ID3D12Resource) -> bool {
+        let (view, source) = (view.as_raw() as usize, source.as_raw() as usize);
+        self.deferred().texture_aliases.insert(view, source) != Some(source)
     }
 
     /// Whether `key` was asked about ([`HostList::first_use`]) since the
