@@ -263,6 +263,62 @@ pub(crate) fn not_resident() -> D3D12_HEAP_FLAGS {
     if wait_resident() { D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT } else { D3D12_HEAP_FLAG_NONE }
 }
 
+/// Whether [`mapped`] sends its copy and leaves the wait for it to the next
+/// [`mapped_barrier`], taken once before a list that can name the memory is
+/// given to the card (on by default; `VICTORY_MAPPED_BATCH=0`: every call
+/// waits, as before). The wait is needed only before such a list runs, and
+/// taken once a call it was 0.4-0.5 ms some 160 times a second in town
+/// (run 352: ~60 ms of waiting a second). A/B-able as
+/// `VICTORY_AB=<s>,VICTORY_MAPPED_BATCH` in diagnostics builds: the barrier
+/// waits for whatever was noted whatever the switch says now, so a flip in
+/// the middle of a run leaves nothing un-waited-for.
+fn mapped_batch() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_MAPPED_BATCH") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MAPPED_BATCH").is_none_or(|v| v != "0"))
+}
+
+/// The highest value [`ASIDE`]'s fence was signalled with for new memory
+/// that no [`mapped_barrier`] has waited for yet (0: none), and the barriers
+/// (times, microseconds, the longest, those that found the copy done).
+struct Pending {
+    high: std::sync::atomic::AtomicU64,
+    barriers: [std::sync::atomic::AtomicU64; 4],
+}
+
+static PENDING: Pending = Pending {
+    high: std::sync::atomic::AtomicU64::new(0),
+    barriers: [const { std::sync::atomic::AtomicU64::new(0) }; 4],
+};
+
+impl Pending {
+    /// Memory's copy was sent with `value`: the next [`Pending::take`] has
+    /// it. (Values only grow: one `Aside`, sent under its lock.)
+    fn note(&self, value: u64) {
+        self.high.fetch_max(value, Ordering::AcqRel);
+    }
+
+    /// The value a barrier waits for to cover every copy sent so far.
+    fn take(&self) -> Option<u64> {
+        match self.high.load(Ordering::Acquire) {
+            0 => None,
+            value => Some(value),
+        }
+    }
+
+    /// The fence reached `value`: nothing at or below it is pending. A value
+    /// noted after the take is higher and stays for the next barrier.
+    fn waited(&self, value: u64) {
+        let _ = self.high.fetch_update(Ordering::AcqRel, Ordering::Acquire, |high| (high <= value).then_some(0));
+    }
+}
+
+/// The queue, list and fence of [`mapped`], made at its first call.
+static ASIDE: Mutex<Option<Aside>> = Mutex::new(None);
+
 /// A queue of its own that new memory is waited for with ([`mapped`]).
 struct Aside {
     queue: ID3D12CommandQueue,
@@ -282,20 +338,43 @@ unsafe impl Send for Aside {}
 /// for so far are done, and waited for. (`MakeResident` came back before
 /// that: run n11 was lost as n08 was with it alone.) Best done off a hot
 /// path: a tenth of a millisecond to some.
+///
+/// With [`mapped_batch`] the copy is sent here and not waited for: its
+/// fence value is noted ([`PENDING`]) and [`mapped_barrier`] waits for it,
+/// once for all the memory made since the last one, before a list that can
+/// name the memory goes to the card.
 pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
-    static ASIDE: Mutex<Option<Aside>> = Mutex::new(None);
+    mapped_with(device, mapped_batch())
+}
+
+/// [`mapped`] waiting here whatever [`mapped_batch`] says: for memory a list
+/// that is not ours may name before the next barrier. Blocks of textures
+/// (`crate::pool`) and host textures (`crate::resource`): the copy worker of
+/// `crate::texture::ahead` names a texture on a queue of its own as soon as
+/// it is made, and a slot of the descriptor heaps that shows a texture in a
+/// new block is read by lists already on the card (the loss of run n08).
+pub(crate) fn mapped_now(device: &ID3D12Device) -> windows::core::Result<()> {
+    mapped_with(device, false)
+}
+
+fn mapped_with(device: &ID3D12Device, batch: bool) -> windows::core::Result<()> {
     static WANTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // Waited for up to that call (the number of `WANTED`), and (batched)
+    // sent for up to that call: a copy sent after a call's memory was made
+    // covers it, and its value was noted before this was stored.
     static DONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if !wait_resident() {
         return Ok(());
     }
     let my = WANTED.fetch_add(1, Ordering::AcqRel) + 1;
-    if DONE.load(Ordering::Acquire) >= my {
+    let covered = || DONE.load(Ordering::Acquire) >= my || (batch && SENT.load(Ordering::Acquire) >= my);
+    if covered() {
         return Ok(());
     }
     let started = std::time::Instant::now();
     let mut aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
-    if DONE.load(Ordering::Acquire) >= my {
+    if covered() {
         return Ok(());
     }
     let target = WANTED.load(Ordering::Acquire);
@@ -346,20 +425,35 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
         a.queue.ExecuteCommandLists(&[Some(a.list.clone())]);
         a.value += 1;
         a.queue.Signal(&a.fence, a.value)?;
-        if a.fence.GetCompletedValue() < a.value {
-            a.fence.SetEventOnCompletion(a.value, a.event)?;
-            WaitForSingleObject(a.event, INFINITE);
+        if batch {
+            // On its way (the system starts it at once): the wait is the
+            // next barrier's.
+            PENDING.note(a.value);
+            SENT.store(target, Ordering::Release);
+        } else {
+            if a.fence.GetCompletedValue() < a.value {
+                a.fence.SetEventOnCompletion(a.value, a.event)?;
+                WaitForSingleObject(a.event, INFINITE);
+            }
+            DONE.store(target, Ordering::Release);
+            // (What batched calls sent before is behind this value too.)
+            PENDING.waited(a.value);
         }
     }
-    DONE.store(target, Ordering::Release);
     let us = started.elapsed().as_micros() as u64;
     MAPPED[0].fetch_add(1, Ordering::Relaxed);
     MAPPED[1].fetch_add(us, Ordering::Relaxed);
     MAPPED[2].fetch_max(us, Ordering::Relaxed);
+    if batch {
+        MAPPED[3].fetch_add(1, Ordering::Relaxed);
+    }
     let n = MAPPED[0].load(Ordering::Relaxed);
     if n == 1 || n.is_multiple_of(200) {
+        // (A batched call's time is the send alone: its wait is counted by
+        // `mapped_barrier`.)
         tracing::info!(
-            "new card memory waited for until it is mapped (VICTORY_WAIT_RESIDENT=0: not), since the start: {n} times, {:.1} ms, the longest {:.1} ms",
+            "new card memory waited for until it is mapped (VICTORY_WAIT_RESIDENT=0: not; VICTORY_MAPPED_BATCH=0: every call waits), since the start: {n} times ({} only sent, waited for at the next barrier), {:.1} ms, the longest {:.1} ms",
+            MAPPED[3].load(Ordering::Relaxed),
             MAPPED[1].load(Ordering::Relaxed) as f64 / 1000.0,
             MAPPED[2].load(Ordering::Relaxed) as f64 / 1000.0
         );
@@ -367,8 +461,99 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// Times, microseconds and the longest of [`mapped`].
-static MAPPED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+/// Waits until every copy [`mapped`] sent and did not wait for has run: the
+/// memory made before it is mapped. Taken right before a list that can name
+/// such memory goes to the card: a submission's sends, and the lists of
+/// ours that go to a queue outside one (copies in the card's memory brought
+/// up to date, the landing fetch, the fetch of what shaders wrote, `upq`).
+/// One atomic load when nothing is pending.
+///
+/// Why that is enough: memory is handed to its maker only after its copy
+/// was sent and noted, and a list can name it only after that; so every
+/// allocation a list names was noted before the list is given to the queue,
+/// and the take below sees a value at least as high. One noted after the
+/// take is for lists that go later, behind a later barrier.
+///
+/// It waits for what was noted whatever [`mapped_batch`] says now (an A/B
+/// flip leaves nothing behind), and without [`ASIDE`]'s lock, so threads
+/// that make memory meanwhile are not held up.
+pub(crate) fn mapped_barrier() {
+    let Some(value) = PENDING.take() else { return };
+    let fence = {
+        let aside = ASIDE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(a) = aside.as_ref() else { return };
+        a.fence.clone()
+    };
+    let started = std::time::Instant::now();
+    let _waiting = crate::timeline::span("new card memory: its mapping waited for");
+    // SAFETY: a live fence of ours; the value was signalled on its queue
+    // (noted after the `Signal`); a null event waits until it is reached.
+    let done = unsafe {
+        if fence.GetCompletedValue() >= value {
+            true
+        } else if let Err(e) = fence.SetEventOnCompletion(value, HANDLE::default()) {
+            tracing::warn!(error = %e, "the mapping of new card memory could not be waited for");
+            return;
+        } else {
+            false
+        }
+    };
+    PENDING.waited(value);
+    let us = started.elapsed().as_micros() as u64;
+    let b = &PENDING.barriers;
+    b[0].fetch_add(1, Ordering::Relaxed);
+    b[1].fetch_add(us, Ordering::Relaxed);
+    b[2].fetch_max(us, Ordering::Relaxed);
+    if done {
+        b[3].fetch_add(1, Ordering::Relaxed);
+    }
+    let n = b[0].load(Ordering::Relaxed);
+    if n == 1 || n.is_multiple_of(200) {
+        tracing::info!(
+            "new card memory's mapping waited for once before the lists that can name it (VICTORY_MAPPED_BATCH=1), since the start: {n} times ({} found it done), {:.1} ms, the longest {:.1} ms",
+            b[3].load(Ordering::Relaxed),
+            b[1].load(Ordering::Relaxed) as f64 / 1000.0,
+            b[2].load(Ordering::Relaxed) as f64 / 1000.0
+        );
+    }
+}
+
+/// [`Pending`]: one value for all the copies sent, cleared only by a wait
+/// that reached it.
+#[cfg(test)]
+mod pending {
+    fn fresh() -> super::Pending {
+        super::Pending { high: std::sync::atomic::AtomicU64::new(0), barriers: Default::default() }
+    }
+
+    #[test]
+    fn copies_sent_are_waited_for_at_the_highest_value() {
+        let pending = fresh();
+        assert_eq!(pending.take(), None, "nothing sent yet");
+        for value in 1..=5 {
+            pending.note(value);
+        }
+        assert_eq!(pending.take(), Some(5), "one barrier for all five");
+        pending.waited(5);
+        assert_eq!(pending.take(), None);
+    }
+
+    #[test]
+    fn a_copy_sent_while_a_barrier_waits_stays_for_the_next() {
+        let pending = fresh();
+        pending.note(1);
+        let value = pending.take().expect("one pending");
+        pending.note(2);
+        pending.waited(value);
+        assert_eq!(pending.take(), Some(2), "the barrier for 1 says nothing of 2");
+        pending.waited(3);
+        assert_eq!(pending.take(), None, "a wait for a later value covers it");
+    }
+}
+
+/// Times, microseconds and the longest of [`mapped`], and the times it only
+/// sent (batched).
+static MAPPED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// New memory (made with [`not_resident`]) is resident when this returns.
 pub(crate) fn resident(device: &ID3D12Device, object: &impl Interface) -> windows::core::Result<()> {
@@ -5862,6 +6047,9 @@ impl Host {
                         CARD_PASSES[5].fetch_add(lists.iter().map(|l| u64::from(l.count)).sum::<u64>(), Ordering::Relaxed);
                     }
                     list.Close()?;
+                    // (Ahead of the submission's own sends: the copies it
+                    // names and its buffers may be memory just made.)
+                    mapped_barrier();
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     Ok(())
                 })()
@@ -6273,6 +6461,8 @@ impl Host {
                 }
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
+                // (The buffer it fetches into may be memory just made.)
+                mapped_barrier();
                 let _fetching = crate::timeline::span("landing: fetching pieces");
                 if let Some(queue) = &copy_queue {
                     queue.ExecuteCommandLists(&lists);
@@ -6612,6 +6802,8 @@ impl Host {
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
+                    // (`work.fetched` may be memory just made.)
+                    mapped_barrier();
                     self.queue.ExecuteCommandLists(&[Some(list.cast()?)]);
                     self.card_sent();
                     *submitted += 1;
@@ -7393,6 +7585,10 @@ impl Host {
             let cuts: Vec<usize> = if one_call { Vec::new() } else { parts.iter().filter_map(|&n| firsts.get(n).copied()).collect() };
             QUEUE_CALLS[0].fetch_add(cuts.len() as u64 + 1, Ordering::Relaxed);
             QUEUE_CALLS[1].fetch_add(lists.len() as u64, Ordering::Relaxed);
+            // Everything made for these lists, by the title and by the
+            // preparation (scratch, steps, clamp batches, the timestamps'
+            // buffers), is mapped before they go: one barrier for all.
+            mapped_barrier();
             // SAFETY: closed lists; the fence is ours.
             let signalled = unsafe {
                 let mut from = 0;
@@ -7450,6 +7646,8 @@ impl Host {
         };
         #[cfg(not(feature = "diagnostics"))]
         let groups = [(&lists[..], ())];
+        // (As for a submission sent ahead: one barrier before the sends.)
+        mapped_barrier();
         submitting(2, runs.len());
         for (_i, &(group, _kind)) in groups.iter().enumerate() {
             *submitted += 1;

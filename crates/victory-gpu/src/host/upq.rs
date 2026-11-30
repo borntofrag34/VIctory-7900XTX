@@ -177,6 +177,9 @@ pub(super) unsafe fn send(
                 at += bytes.next_multiple_of(256);
             }
             slot.list.Close()?;
+            // (The bounce buffer may be memory just made, and so may the
+            // sides it copies from: this list goes outside a submission.)
+            super::mapped_barrier();
             q.queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&slot.list)?)]);
             q.sent += 1;
             q.queue.Signal(&q.fence, q.sent)?;
