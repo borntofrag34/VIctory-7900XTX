@@ -103,6 +103,9 @@ struct Last {
     /// first checks, and after the hash found a change the guard had not
     /// seen ([`hot_textures`]). 0: not checked under the guard yet.
     hot_until: u64,
+    /// Frames between a guarded texture's turns once its turns found
+    /// nothing ([`idle_backoff`]); 0: the period ([`hash_every`]).
+    idle_every: u64,
 }
 
 /// Frames a guarded texture is hashed at every check from its first check,
@@ -180,6 +183,68 @@ fn hash_every() -> u64 {
         };
     }
     configured
+}
+
+/// Whether a guarded texture's turns come further apart while they find
+/// nothing: each turn that finds no change doubles its interval past the
+/// period ([`hash_every`]), up to [`idle_most`], and the first change the
+/// hash finds in it (the guard saw a write or not) takes it back to the
+/// period. A turn hashes the whole texture to find a write the guard cannot
+/// see (through another view of its pages); in the world those turns read
+/// about 30 MB a frame and found nothing changed in a whole run, and backed
+/// off to 64 frames texture refreshes took 3 ms a frame over all threads
+/// instead of 12 (readmet3xt-lab/foxhound #83, RTX 4070). The cost: a texture
+/// written that way after a long still spell shows the write up to
+/// [`idle_most`] frames late (then it is hot, [`hot_textures`]).
+/// `VICTORY_TEXTURE_IDLE_BACKOFF=0`: every texture on the period, as before;
+/// A/B-able as `VICTORY_AB=<s>,VICTORY_TEXTURE_IDLE_BACKOFF` in diagnostics
+/// builds.
+fn idle_backoff() -> bool {
+    crate::toggled!("VICTORY_TEXTURE_IDLE_BACKOFF")
+}
+
+/// The longest interval of an idle texture's turns, in frames, under a
+/// period of `every` (`VICTORY_TEXTURE_IDLE_MAX=<frames>`; eight periods by
+/// default: 64 frames at the period of 8, 512 at 64; never less than the
+/// period).
+fn idle_most(every: u64) -> u64 {
+    static SET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_IDLE_MAX").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n >= 1)
+    });
+    set.unwrap_or(every.saturating_mul(8)).max(every)
+}
+
+/// The frames between the turns of a texture whose idle interval is `idle`
+/// (0: none yet) under a period of `every`, at most `most`.
+fn turn_every(idle: u64, every: u64, most: u64) -> u64 {
+    idle.max(every).min(most.max(every))
+}
+
+/// The idle interval after a turn that found nothing: doubled, up to `most`.
+fn idle_backed_off(idle: u64, every: u64, most: u64) -> u64 {
+    turn_every(idle, every, most).saturating_mul(2).min(most.max(every))
+}
+
+#[cfg(test)]
+#[test]
+fn idle_turns_back_off_past_the_period() {
+    assert_eq!(turn_every(0, 8, 64), 8);
+    let mut idle = 0;
+    let steps: Vec<u64> = (0..5)
+        .map(|_| {
+            idle = idle_backed_off(idle, 8, 64);
+            idle
+        })
+        .collect();
+    assert_eq!(steps, [16, 32, 64, 64, 64]);
+    // The period at the configured 64, backed off to eight of it.
+    assert_eq!(turn_every(0, 64, 512), 64);
+    assert_eq!(idle_backed_off(256, 64, 512), 512);
+    // An interval left from a longer period (A/B of the period) stays inside the bounds.
+    assert_eq!(turn_every(512, 8, 64), 64);
+    // A longest interval below the period keeps the period.
+    assert_eq!(idle_backed_off(0, 64, 8), 64);
 }
 
 // SAFETY: the staging mapping is written only at submission, under
@@ -1445,7 +1510,8 @@ impl Staging {
         // write to the same pages through another view) is still found by
         // the hash, which is taken every `hash_every()` frames only (8 by
         // default; `VICTORY_TEXTURE_HASH_EVERY=<n>`), by the texture's
-        // address, so the textures take turns.
+        // address, so the textures take turns; further apart while a
+        // texture's turns find nothing ([`idle_backoff`]).
         // `VICTORY_TEXTURE_GUARD=0` hashes at every check, as before.
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         // The guard saw no write: a change the hash finds came another way.
@@ -1457,12 +1523,14 @@ impl Staging {
             && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
         {
             let every = hash_every();
+            let backoff = idle_backoff();
+            let most = idle_most(every);
             let unwritten = last.asked != 0 && written.iter().all(|&(_, w)| w <= last.asked);
             last.asked = now;
             let frame = crate::frame::current();
             let turn = frame
                 .wrapping_add((start >> 16) as u64)
-                .is_multiple_of(every);
+                .is_multiple_of(if backoff { turn_every(last.idle_every, every, most) } else { every });
             // A texture starts hot: one written that way from its first
             // frames on changes before the hash has ever caught it.
             if last.hot_until == 0 {
@@ -1472,11 +1540,18 @@ impl Staging {
             if unwritten && !turn && !hot {
                 return 0;
             }
+            // Hashed on its turn alone: the next turn comes later, unless
+            // this one finds a change (`found_blind`).
+            if backoff && unwritten && turn && !hot {
+                last.idle_every = idle_backed_off(last.idle_every, every, most);
+            }
             blind = unwritten;
             seen = !unwritten && partial_written();
         }
-        // A change the guard did not see: hashed at every check for a while.
+        // A change the hash found: the turns back on the period. One the
+        // guard did not see: hashed at every check for a while.
         let found_blind = |last: &mut Last| {
+            last.idle_every = 0;
             if blind && hot_textures() {
                 last.hot_until = crate::frame::current() + HOT_FRAMES;
                 #[cfg(feature = "diagnostics")]
