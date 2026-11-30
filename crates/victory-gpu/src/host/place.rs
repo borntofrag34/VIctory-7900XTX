@@ -46,6 +46,34 @@ pub(super) fn on() -> bool {
 /// The most bytes copied out of memory shaders do not write.
 const MOST: usize = 8 << 20;
 
+/// Whether a fill of upload memory behind a copy at its place out of upload
+/// memory, in the same list, that holds all of the fill's bytes reads them at
+/// the copy's source ([`HostList::forward_fill`], as `VICTORY_PORT_RT=1` does
+/// already): `VICTORY_FILL_PLACED_SOURCE`, on; `0`: only with the port, as
+/// before. A/B-able as `VICTORY_AB=<s>,VICTORY_FILL_PLACED_SOURCE` in
+/// diagnostics builds.
+///
+/// Flights in the air declare the copy's destination written (the same copy
+/// of earlier frames), so [`Placed::prepare`] leaves title memory there
+/// alone, the card's path refuses the submission ([`card_steps`],
+/// `BEHIND_PLACED`), and the fill waited for the flights: 1.2-1.4 ms a frame
+/// in town (runs 350, 352, "a fill of upload memory"); 8.1 of 9.6 s of flight
+/// waits in MJ26gaming/victory-rdna4-linux-rt-MJ26 ea241db3 (Linux, RDNA4).
+/// The copy's list takes its source's bytes at submission; the fill takes the
+/// same bytes there, as nothing between them writes either.
+pub(crate) fn fill_placed_source() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_FILL_PLACED_SOURCE") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FILL_PLACED_SOURCE").is_none_or(|v| v != "0"))
+}
+
+/// The steps a fill looks back at for [`fill_placed_source`] without the
+/// port (MJ26's bound): a list's fills come by the thousand.
+pub(super) const LOOK_BACK: usize = 512;
+
 /// Since the last frame-rate line: copies at their place, their bytes, those
 /// out of a host copy, and texture copies out of one.
 pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];

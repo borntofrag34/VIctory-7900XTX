@@ -28,7 +28,9 @@
 //! shader write over either range, so the bytes are those the card holds at
 //! the destination when the list reads them; with nothing in the air they are
 //! also those the CPU's copy put there. The fill then reads no bytes a flight
-//! writes, and nothing waits for it.
+//! writes, and nothing waits for it. Without the port this is done as well,
+//! looking back fewer steps (`VICTORY_FILL_PLACED_SOURCE`, on by default;
+//! `crate::host::place`).
 //!
 //! Diagnostics (`VICTORY_RT_STAMPS=1`, `crate::host::rtstamps`): the card's
 //! time on each compute dispatch, by kind (the builder, the programs that walk
@@ -133,13 +135,14 @@ pub(crate) fn line(frames: f64) {
         tracing::info!(
             "renderer port RT (VICTORY_PORT_RT={}) per frame: submissions with a copy at its place over what the card brings: \
              {:.2} let through by the order, {:.2} cut behind the copy, {:.2} left to wait (the step in the copy's own list); \
-             {:.2} refused with the switch off; {:.1} fills that take a copy's bytes out of its source",
+             {:.2} refused with the switch off; {:.1} fills that take a copy's bytes out of its source (VICTORY_FILL_PLACED_SOURCE={})",
             u8::from(on()),
             n[BY_ORDER],
             n[CUT],
             n[SAME_LIST],
             n[REFUSED_OFF],
             n[FORWARDED],
+            u8::from(crate::host::fill_placed_source()),
         );
     }
     #[cfg(feature = "diagnostics")]

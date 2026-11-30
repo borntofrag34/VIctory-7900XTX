@@ -5049,6 +5049,7 @@ pub(crate) mod indirects;
 mod pace;
 mod panel;
 mod place;
+pub(crate) use place::fill_placed_source;
 pub(crate) mod rec;
 mod send;
 mod upq;
@@ -8756,15 +8757,18 @@ impl HostList {
             .push(Step::Fill(dst as usize, src, len, None));
     }
 
-    /// Renderer port RT: where a fill of `[src, src + len)` recorded now
-    /// takes its bytes. If the last step of this list that writes them is a
-    /// copy at its place ([`place`]) that holds all of them and copies what
-    /// the CPU takes out of its source at submission, and no step since
-    /// writes the source or declares a shader write over either, the fill
-    /// takes them out of that source: the same bytes the card has there when
-    /// the list reads them (`crate::port_rt`). Else `src`.
+    /// Renderer port RT and [`place::fill_placed_source`]: where a fill of
+    /// `[src, src + len)` recorded now takes its bytes. If the last step of
+    /// this list that writes them is a copy at its place ([`place`]) that
+    /// holds all of them and copies what the CPU takes out of its source at
+    /// submission, and no step since writes the source or declares a shader
+    /// write over either, the fill takes them out of that source: the same
+    /// bytes the card has there when the list reads them (`crate::port_rt`).
+    /// Else `src`. Without `VICTORY_PORT_RT=1` it looks back at most
+    /// [`place::LOOK_BACK`] steps.
     fn forward_fill(&self, src: usize, len: usize) -> usize {
-        if !crate::port_rt::on() || len == 0 {
+        let rt = crate::port_rt::on();
+        if len == 0 || !(rt || place::fill_placed_source()) {
             return src;
         }
         let deferred = self.deferred();
@@ -8773,7 +8777,8 @@ impl HostList {
             return src;
         };
         let steps = &deferred.copies[first.min(deferred.copies.len())..];
-        let seen = steps.iter().rev().map(|step| match step {
+        let look_back = if rt { usize::MAX } else { place::LOOK_BACK };
+        let seen = steps.iter().rev().take(look_back).map(|step| match step {
             Step::Placed(p) => crate::port_rt::Seen::Placed { dst: p.dst, src: p.src, len: p.len, from_upload: p.copies_upload() },
             &Step::Copy(d, _, n) => crate::port_rt::Seen::Writes(d, d + n),
             &Step::GpuWrite(_, a, n) => crate::port_rt::Seen::Writes(a, a + n),
