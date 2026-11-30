@@ -812,6 +812,27 @@ const UAV_BARRIER: Barrier = Barrier {
     last: 0,
 };
 
+/// Whether a title barrier is a state change that waits for no write: the
+/// first half of a split one (its second half changes the state), or one
+/// between reading states (the console's own bits left out; the common
+/// state, and any state that may write, wait).
+#[cfg(windows)]
+fn between_reads(b: &Barrier) -> bool {
+    const BEGIN_ONLY: u32 = 1;
+    // Vertex and constant buffer, index buffer, depth read, shader
+    // resource (both), indirect argument, copy and resolve source.
+    const READS: u32 = 0x1 | 0x2 | 0x20 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000;
+    if b.kind != 0 {
+        return false;
+    }
+    if b.flags & BEGIN_ONLY != 0 {
+        return true;
+    }
+    let before = crate::host::pc_state((b.second >> 32) as u32);
+    let after = crate::host::pc_state(b.last as u32);
+    before != 0 && after != 0 && (before | after) & !READS == 0
+}
+
 /// Returns the console's barrier "actions" (none).
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     #[cfg(windows)]
@@ -840,13 +861,28 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
             }
         }
         // Buffers have host copies, not resources the barrier can name:
-        // a barrier on one waits for every shader write before it.
-        if barriers.iter().any(|b| {
-            b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
-        }) {
+        // a barrier on one waits for every shader write before it. With
+        // `VICTORY_NARROW_BARRIERS` (`crate::host::place`) not one from
+        // reads to reads, nor the first half of a split one.
+        let narrow = crate::host::place::narrow_buffers();
+        let (mut waits, mut left_out) = (false, false);
+        for b in barriers {
+            if b.kind == 1 || b.first.is_null() || crate::resource::buffer_bytes(b.first).is_none() {
+                continue;
+            }
+            if narrow && between_reads(b) {
+                left_out = true;
+                continue;
+            }
+            waits = true;
+            break;
+        }
+        if waits {
             host.push(UAV_BARRIER);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
+        } else if left_out {
+            crate::host::place::NARROW_STATS[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if !host.is_empty() {
             use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
@@ -2385,14 +2421,13 @@ extern "system" fn wait_value64(this: This, address: u64, comparison: u32, refer
     wait_for(this, address, comparison, reference, true);
 }
 
-/// Diagnostics: the title's barrier groups read as the PC's structures: a
-/// group of 16 bytes (kind, count, pointer); a global barrier of 16 bytes
-/// (kind 0), a texture's of 64 (kind 1), a buffer's of 40 (kind 2), each
-/// beginning with the work before and after and the accesses before and
-/// after, a texture's with its layouts before and after next. `each` gets a
-/// barrier's kind and those six words (the layouts 0 but for a texture).
-/// False if a group does not look like one of these (the rest is not read).
-#[cfg(all(windows, feature = "diagnostics"))]
+/// The title's barrier groups read as the PC's structures: a group of 16
+/// bytes (kind, count, pointer); a global barrier of 16 bytes (kind 0), a
+/// texture's of 64 (kind 1), a buffer's of 40 (kind 2), each beginning with
+/// the work before and after and the accesses before and after, a texture's
+/// with its layouts before and after next. `each` gets a barrier's kind and
+/// those six words (the layouts 0 but for a texture). False if a group does
+/// not look like one of these (the rest is not read).
 fn each_barrier(count: u32, groups: *const u8, mut each: impl FnMut(u32, [u32; 6])) -> bool {
     if groups.is_null() {
         return false;
@@ -2489,6 +2524,150 @@ fn count_groups(count: u32, groups: *const u8) {
     }
 }
 
+/// What a call of the title's barrier groups waits for, narrowed
+/// (`VICTORY_NARROW_BARRIERS`'s `groups`, `crate::host::place`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GroupsWait {
+    /// Nothing: each barrier is from reads to reads, or has nothing before
+    /// it (or is the second half of a split one, the first having waited).
+    Nothing,
+    /// The work of these stages (a `D3D12_BARRIER_SYNC`) before all work
+    /// after.
+    Before(u32),
+    /// Every earlier shader write, as before: what the groups name was not
+    /// read.
+    Whole,
+}
+
+impl GroupsWait {
+    const NARROWED: u64 = 1 << 63;
+    const WHOLE: u64 = 1 << 62;
+
+    /// As a word of the thin lists' tape, apart from a call's group count.
+    pub(crate) fn word(self) -> u64 {
+        match self {
+            Self::Nothing => Self::NARROWED,
+            Self::Before(sync) => Self::NARROWED | u64::from(sync),
+            Self::Whole => Self::NARROWED | Self::WHOLE,
+        }
+    }
+
+    /// What [`Self::word`] made, or `None` for a group count.
+    pub(crate) fn from_word(word: u64) -> Option<Self> {
+        if word & Self::NARROWED == 0 {
+            return None;
+        }
+        Some(match word as u32 {
+            _ if word & Self::WHOLE != 0 => Self::Whole,
+            0 => Self::Nothing,
+            sync => Self::Before(sync),
+        })
+    }
+}
+
+/// Whether a barrier of the newer kind `(work before, access before,
+/// after)` waits: unless it has no work before it (or is the second half of
+/// a split barrier) or goes from reads to reads. The common access, no
+/// access (a wait for the work alone) and any access that may write wait.
+fn group_barrier_waits(before: u32, access_before: u32, access_after: u32) -> bool {
+    const SPLIT: u32 = 0x8000_0000;
+    const NO_ACCESS: u32 = 0x8000_0000;
+    // Vertex, constant and index buffer, depth read, shader resource,
+    // indirect argument, copy and resolve source, ray-tracing structure
+    // read, shading rate source.
+    const READS: u32 = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | 0x4000 | 0x1_0000;
+    if before & !SPLIT == 0 {
+        return false;
+    }
+    let read = |a: u32| a != 0 && a != NO_ACCESS && a & !READS == 0;
+    !(read(access_before) && read(access_after))
+}
+
+/// The stages a narrowed wait waits for: those the title names before its
+/// barriers, and compute passes (ours that stand for title work, as the
+/// clamps of indirect arguments); all where it names one the host does not
+/// know.
+fn group_sync(before: u32) -> u32 {
+    const SPLIT: u32 = 0x8000_0000;
+    // From all work (1) to copying ray-tracing structures, without video.
+    const KNOWN: u32 = 0x0180_ffff;
+    const ALL: u32 = 0x1;
+    const COMPUTE_SHADING: u32 = 0x80;
+    let before = before & !SPLIT;
+    if before == 0 || before & !KNOWN != 0 || before & ALL != 0 {
+        return ALL;
+    }
+    before | COMPUTE_SHADING
+}
+
+/// What a call of `count` barrier groups at `groups` waits for, narrowed.
+pub(crate) fn groups_wait(count: u32, groups: *const u8) -> GroupsWait {
+    if count > 256 {
+        return GroupsWait::Whole;
+    }
+    let mut before = 0;
+    let read = each_barrier(count, groups, |_, w| {
+        if group_barrier_waits(w[0], w[2], w[3]) {
+            before |= w[0];
+        }
+    });
+    match (read, before) {
+        (false, _) => GroupsWait::Whole,
+        (true, 0) => GroupsWait::Nothing,
+        (true, before) => GroupsWait::Before(group_sync(before)),
+    }
+}
+
+/// Records what a call of barrier groups waits for, narrowed
+/// ([`groups_wait`]): a global barrier of the newer kind from the stages it
+/// names to all work, or the wait for every shader write where the device
+/// takes none.
+pub(crate) fn wait_groups(this: This, wait: GroupsWait) {
+    #[cfg(windows)]
+    {
+        use crate::host::place::NARROW_STATS;
+        use std::sync::atomic::Ordering::Relaxed;
+        #[cfg(feature = "diagnostics")]
+        if wait == GroupsWait::Whole {
+            crate::copystat::add(crate::copystat::C::WaitsForGroups, 1);
+        }
+        #[cfg(feature = "diagnostics")]
+        if crate::copystat::barrier_test() & 1 != 0 {
+            return;
+        }
+        let Some(list) = host_list(this) else {
+            return;
+        };
+        with_state(this, |_, state| state.synced());
+        match wait {
+            GroupsWait::Nothing => {
+                NARROW_STATS[1].fetch_add(1, Relaxed);
+                return;
+            }
+            GroupsWait::Before(sync) => {
+                use windows::Win32::Graphics::Direct3D12::{D3D12_BARRIER_SYNC, D3D12_BARRIER_SYNC_ALL};
+                // SAFETY: an open list.
+                let scoped = crate::host::host().is_some_and(|host| unsafe {
+                    crate::host::place::wait_scoped(host, &list.list, D3D12_BARRIER_SYNC(sync as i32), D3D12_BARRIER_SYNC_ALL)
+                });
+                if scoped {
+                    NARROW_STATS[2].fetch_add(1, Relaxed);
+                    return;
+                }
+            }
+            GroupsWait::Whole => {}
+        }
+        NARROW_STATS[3].fetch_add(1, Relaxed);
+        use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
+        // SAFETY: the same layout; no resource named.
+        let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
+        // SAFETY: an open list.
+        unsafe { list.list.barriers(&[barrier]) };
+    }
+    #[cfg(not(windows))]
+    let _ = (this, wait);
+}
+
 /// The enhanced barriers `(group count, groups)`: buffer, texture and
 /// global barriers with layouts instead of states. Every host use of a
 /// title texture (clears, copies) moves its host copy to the state it needs
@@ -2504,6 +2683,14 @@ fn count_groups(count: u32, groups: *const u8) {
 /// against 32.5): unlike the waits around our clamps (`crate::indirect`'s
 /// `narrow`), these are not what the card stands still for. Taken out again.
 extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
+    // Narrowed (`VICTORY_NARROW_BARRIERS`): what the groups ask for, read
+    // while the title's structures still stand.
+    if count > 0 && crate::host::place::narrow_groups() {
+        #[cfg(all(windows, feature = "diagnostics"))]
+        count_groups(count, _groups);
+        wait_groups(this, groups_wait(count, _groups));
+        return;
+    }
     // Diagnostics: counted (with what the groups ask for, where the title's
     // structures still stand: `count_groups`), and left out under
     // `VICTORY_BARRIER_TEST=groups`.
@@ -2851,6 +3038,62 @@ mod tests {
             clip_to_destination(flat(0, 4, 1), 0, [0; 3], scratch, 0, None),
             Some(None)
         );
+    }
+
+    /// What a call of barrier groups waits for, narrowed
+    /// (`VICTORY_NARROW_BARRIERS`): from reads to reads and from no work
+    /// nothing; the title's stages and compute passes where something may
+    /// write; all of it where the title names stages the host does not
+    /// know; every shader write where the groups cannot be read.
+    #[test]
+    fn narrowed_group_waits() {
+        // Shader resource to copy source, and from no work: no wait.
+        assert!(!group_barrier_waits(0x10, 0x80, 0x800));
+        assert!(!group_barrier_waits(0, 0x8000_0000, 0x10));
+        // The second half of a split barrier: its first half waited.
+        assert!(!group_barrier_waits(0x8000_0000, 0x10, 0x80));
+        // Unordered access, render target, copy destination, the common
+        // access and no access wait.
+        assert!(group_barrier_waits(0x80, 0x10, 0x200));
+        assert!(group_barrier_waits(0x40, 0x8, 0x80));
+        assert!(group_barrier_waits(0x200, 0x400, 0x80));
+        assert!(group_barrier_waits(0x80, 0, 0x80));
+        assert!(group_barrier_waits(0x80, 0x8000_0000, 0x8000_0000));
+        // Video writes are not among the reads.
+        assert!(group_barrier_waits(0x10_0000, 0x4_0000, 0x80));
+        assert_eq!(group_sync(0x80), 0x80);
+        assert_eq!(group_sync(0x40 | 0x8000_0000), 0x40 | 0x80);
+        assert_eq!(group_sync(0x10_0000), 1);
+        assert_eq!(group_sync(0x81), 1);
+        // Groups: compute to indirect arguments, and a texture from shader
+        // resource to copy source.
+        let mut buffer = [0u8; 40];
+        buffer[0..4].copy_from_slice(&0x80u32.to_le_bytes());
+        buffer[4..8].copy_from_slice(&0x800u32.to_le_bytes());
+        buffer[8..12].copy_from_slice(&0x10u32.to_le_bytes());
+        buffer[12..16].copy_from_slice(&0x200u32.to_le_bytes());
+        let mut texture = [0u8; 64];
+        texture[0..4].copy_from_slice(&0x10u32.to_le_bytes());
+        texture[4..8].copy_from_slice(&0x200u32.to_le_bytes());
+        texture[8..12].copy_from_slice(&0x80u32.to_le_bytes());
+        texture[12..16].copy_from_slice(&0x800u32.to_le_bytes());
+        let group = |kind: u32, at: *const u8| {
+            let mut g = [0u8; 16];
+            g[0..4].copy_from_slice(&kind.to_le_bytes());
+            g[4..8].copy_from_slice(&1u32.to_le_bytes());
+            g[8..16].copy_from_slice(&(at as u64).to_le_bytes());
+            g
+        };
+        let both = [group(2, buffer.as_ptr()), group(1, texture.as_ptr())].concat();
+        assert_eq!(groups_wait(2, both.as_ptr()), GroupsWait::Before(0x80));
+        assert_eq!(groups_wait(1, both[16..].as_ptr()), GroupsWait::Nothing);
+        assert_eq!(groups_wait(1, std::ptr::null()), GroupsWait::Whole);
+        let odd = group(7, buffer.as_ptr());
+        assert_eq!(groups_wait(1, odd.as_ptr()), GroupsWait::Whole);
+        for wait in [GroupsWait::Nothing, GroupsWait::Before(0x82), GroupsWait::Whole] {
+            assert_eq!(GroupsWait::from_word(wait.word()), Some(wait));
+        }
+        assert_eq!(GroupsWait::from_word(3), None);
     }
 
     #[test]

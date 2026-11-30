@@ -200,13 +200,118 @@ pub(super) fn read_by(runs: &[&HostList], written: &[(usize, usize)]) -> bool {
 #[cfg(feature = "diagnostics")]
 pub(super) static READERS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 
-/// Everything recorded so far is done, and seen, before what follows.
+/// Which waits are narrowed (`VICTORY_NARROW_BARRIERS`, read here; on by
+/// default; `=0`: all as before; A/B-able as `VICTORY_AB=<s>,VICTORY_NARROW_BARRIERS`
+/// in diagnostics builds, between the parts asked for and none). After
+/// trustno1-coder/VIctory-NVIDIA #799 and 5cd5faff (issue #58).
 ///
-/// # Safety
-/// An open list.
-pub(super) unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
+/// - `place` ([`HostList::place_copy`], [`HostList::place_source`]): the
+///   waits around a copy at its place were for every earlier piece of work
+///   and before every later one, three times for a copy out of the
+///   destination's own buffer. Now: everything earlier before the copy,
+///   the copy before everything later (and the first copy before the second
+///   one, through the buffer between); earlier work is no longer waited for
+///   twice, and no work after the copy waits for more than it.
+/// - `groups` (`crate::list::barrier_groups`): a call of the title's barriers
+///   of the newer kind was one wait for every earlier shader write. Now: none
+///   where each of its barriers is from reads to reads, or from nothing
+///   (`SYNC_NONE` before); else one wait for the work the title names before
+///   them, and compute passes besides (our clamps), before all work after.
+/// - `buffers` (`crate::list::barrier`): a state change of a title buffer
+///   between reading states, or the first half of a split one, is no longer a
+///   wait for every earlier shader write.
+///
+/// `1` (or unset): all three; `place,groups` and so on: those alone. The
+/// title's pipeline syncs are not touched: the flags it passes (0xc280,
+/// 0xc380, 0xc3c0 in town, run 375) flush the card's caches, which #799's
+/// list of flags takes for none.
+const NARROW_PLACE: u8 = 1;
+const NARROW_GROUPS: u8 = 2;
+const NARROW_BUFFERS: u8 = 4;
+const NARROW_ALL: u8 = NARROW_PLACE | NARROW_GROUPS | NARROW_BUFFERS;
+
+/// The parts `VICTORY_NARROW_BARRIERS` asks for ([`narrow`]).
+fn narrow_asked(raw: Option<&str>) -> u8 {
+    let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
+        return NARROW_ALL;
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "none" => return 0,
+        "1" | "on" | "true" | "all" => return NARROW_ALL,
+        _ => {}
+    }
+    raw.split([',', '+']).fold(0, |mask, part| {
+        mask | match part.trim().to_ascii_lowercase().as_str() {
+            "place" => NARROW_PLACE,
+            "groups" => NARROW_GROUPS,
+            "buffers" | "legacy" => NARROW_BUFFERS,
+            _ => 0,
+        }
+    })
+}
+
+/// The parts of [`NARROW_ALL`] narrowed now.
+fn narrow() -> u8 {
+    static ASKED: OnceLock<u8> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| narrow_asked(std::env::var("VICTORY_NARROW_BARRIERS").ok().as_deref()));
+    #[cfg(feature = "diagnostics")]
+    {
+        static BIT: OnceLock<Option<u32>> = OnceLock::new();
+        if let Some(bit) = *BIT.get_or_init(|| crate::ab::bit("VICTORY_NARROW_BARRIERS")) {
+            return match crate::ab::on(bit) {
+                true if asked == 0 => NARROW_ALL,
+                true => asked,
+                false => 0,
+            };
+        }
+    }
+    asked
+}
+
+/// Whether the waits around copies at their place are narrowed ([`narrow`]).
+fn narrow_place() -> bool {
+    narrow() & NARROW_PLACE != 0
+}
+
+/// Whether calls of the title's barrier groups are narrowed ([`narrow`]).
+pub(crate) fn narrow_groups() -> bool {
+    narrow() & NARROW_GROUPS != 0
+}
+
+/// Whether the title's state changes of buffers between reads are left out
+/// ([`narrow`]).
+pub(crate) fn narrow_buffers() -> bool {
+    narrow() & NARROW_BUFFERS != 0
+}
+
+/// Since the last frame-rate line: narrowed waits around copies at their
+/// place; calls of barrier groups left out, narrowed, and waiting for every
+/// shader write as before (what they named was not read); title buffer
+/// barriers left out.
+pub(crate) static NARROW_STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// For the frame-rate line.
+pub(super) fn log_narrow(frames: f64) {
+    let mask = narrow();
+    if mask == 0 {
+        return;
+    }
+    let s: Vec<f64> = NARROW_STATS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "narrow barriers per frame (VICTORY_NARROW_BARRIERS, parts {mask:#x}): {:.1} waits around copies at their place; \
+         the title's barrier groups {:.1} left out, {:.1} narrowed, {:.1} whole; {:.1} of its buffer barriers left out",
+        s[0],
+        s[1],
+        s[2],
+        s[3],
+        s[4],
+    );
+}
+
+/// Whether the device takes barriers of the newer kind.
+pub(crate) fn enhanced(host: &Host) -> bool {
     static ENHANCED: OnceLock<bool> = OnceLock::new();
-    let enhanced = *ENHANCED.get_or_init(|| {
+    *ENHANCED.get_or_init(|| {
         let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
         // SAFETY: a feature structure of its size.
         let known = unsafe {
@@ -217,7 +322,65 @@ pub(super) unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList)
             )
         };
         known.is_ok() && o.EnhancedBarriersSupported.as_bool()
-    });
+    })
+}
+
+/// The work `before` names is done, and what it wrote seen, before the work
+/// `after` names begins, whatever the resource: one global barrier of the
+/// newer kind. `false`, with nothing recorded, where the device or the list
+/// takes none.
+///
+/// A global barrier, not one on the buffers the copy names, as #799 has
+/// it: vkd3d-proton and RADV wait for stages, not resources, so it costs
+/// the same there, and it also covers title memory in place, where other
+/// buffers over the same bytes (windows) may have been written.
+///
+/// # Safety
+/// An open list.
+pub(crate) unsafe fn wait_scoped(host: &Host, list: &rec::Rec, before: D3D12_BARRIER_SYNC, after: D3D12_BARRIER_SYNC) -> bool {
+    if !enhanced(host) {
+        return false;
+    }
+    let Some(list) = list.list7() else {
+        return false;
+    };
+    let one = [D3D12_GLOBAL_BARRIER {
+        SyncBefore: before,
+        SyncAfter: after,
+        AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+    }];
+    // SAFETY: the caller's; the barrier names no resource.
+    unsafe {
+        list.Barrier(&[D3D12_BARRIER_GROUP {
+            Type: D3D12_BARRIER_TYPE_GLOBAL,
+            NumBarriers: 1,
+            Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: one.as_ptr() },
+        }]);
+    }
+    true
+}
+
+/// [`wait_for_all`], or with `narrow` what `before` names before what
+/// `after` names ([`wait_scoped`]) where the device takes that.
+///
+/// # Safety
+/// An open list.
+unsafe fn wait_for(host: &Host, list: &rec::Rec, narrow: bool, before: D3D12_BARRIER_SYNC, after: D3D12_BARRIER_SYNC) {
+    // SAFETY (both): the caller's.
+    if narrow && unsafe { wait_scoped(host, list, before, after) } {
+        NARROW_STATS[0].fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    unsafe { wait_for_all(host, list) };
+}
+
+/// Everything recorded so far is done, and seen, before what follows.
+///
+/// # Safety
+/// An open list.
+pub(super) unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
+    let enhanced = enhanced(host);
     // SAFETY: the caller's.
     unsafe {
         if enhanced && let Ok(list) = list.cast::<ID3D12GraphicsCommandList7>() {
@@ -319,9 +482,10 @@ impl HostList {
         let at = to.offset(dst as u64);
         // What the title's CPU wrote around and under it so far goes first.
         to.refresh(self, dst as u64, len as u64);
-        // SAFETY (both): an open list; live buffers (the list holds the
+        let narrow = narrow_place();
+        // SAFETY (all): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
-        unsafe { wait_for_all(host, &self.list) };
+        unsafe { wait_for(host, &self.list, narrow, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COPY) };
         match (&own, &scratch) {
             (Some(from), _) => {
                 from.refresh(self, src as u64, len as u64);
@@ -333,7 +497,8 @@ impl HostList {
                     unsafe {
                         self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
                         self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-                        wait_for_all(host, &self.list);
+                        // (The first copy has read the buffer before the second writes it.)
+                        wait_for(host, &self.list, narrow, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_COPY);
                         self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
                 } else {
@@ -346,7 +511,7 @@ impl HostList {
             },
             (None, None) => return false,
         }
-        unsafe { wait_for_all(host, &self.list) };
+        unsafe { wait_for(host, &self.list, narrow, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_ALL) };
         STATS[0].fetch_add(1, Ordering::Relaxed);
         STATS[1].fetch_add(len as u64, Ordering::Relaxed);
         to.gpu_writes(self, dst as u64, len as u64);
@@ -378,12 +543,15 @@ impl HostList {
         let between = self.between(host, len as u64)?;
         from.refresh(self, src as u64, len as u64);
         STATS[3].fetch_add(1, Ordering::Relaxed);
+        let narrow = narrow_place();
         // SAFETY: an open list; live buffers, ranges inside them.
         unsafe {
-            wait_for_all(host, &self.list);
+            wait_for(host, &self.list, narrow, D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_COPY);
             self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
             self.list.ResourceBarrier(&[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-            wait_for_all(host, &self.list);
+            // (What follows is the copy into the texture, and writes of the
+            // source after the copy's read.)
+            wait_for(host, &self.list, narrow, D3D12_BARRIER_SYNC_COPY, D3D12_BARRIER_SYNC_ALL);
         }
         Some(between)
     }
@@ -399,6 +567,21 @@ impl HostList {
 
 #[cfg(test)]
 mod tests {
+    /// The parts `VICTORY_NARROW_BARRIERS` asks for: all unless `0`.
+    #[test]
+    fn narrow_parts() {
+        use super::{NARROW_ALL, NARROW_BUFFERS, NARROW_GROUPS, NARROW_PLACE, narrow_asked};
+        assert_eq!(narrow_asked(None), NARROW_ALL);
+        assert_eq!(narrow_asked(Some(" ")), NARROW_ALL);
+        assert_eq!(narrow_asked(Some("1")), NARROW_ALL);
+        assert_eq!(narrow_asked(Some("0")), 0);
+        assert_eq!(narrow_asked(Some("off")), 0);
+        assert_eq!(narrow_asked(Some("place")), NARROW_PLACE);
+        assert_eq!(narrow_asked(Some("place, groups")), NARROW_PLACE | NARROW_GROUPS);
+        assert_eq!(narrow_asked(Some("GROUPS+legacy")), NARROW_GROUPS | NARROW_BUFFERS);
+        assert_eq!(narrow_asked(Some("sync")), 0);
+    }
+
     /// What copies with two sides cost to make (ignored: a measurement for
     /// `VICTORY_CARD_ALL`): buffers of 64 KiB on the card and in the PC's
     /// memory.

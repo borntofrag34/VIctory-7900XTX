@@ -5192,6 +5192,7 @@ fn late_line(frames: f64) {
             t[3],
         );
     }
+    place::log_narrow(frames);
     card_steps::log(frames);
     crate::port::log(frames);
     crate::port_cbv::log(frames);
@@ -5233,7 +5234,7 @@ mod card_steps;
 pub(crate) mod indirects;
 mod pace;
 mod panel;
-mod place;
+pub(crate) mod place;
 pub(crate) use place::fill_placed_source;
 pub(crate) mod rec;
 mod send;

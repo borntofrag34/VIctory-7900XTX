@@ -824,6 +824,12 @@ extern "system" fn barrier_groups(this: This, count: u32, _groups: *const u8) {
     if count > 0 {
         super::count_groups(count, _groups);
     }
+    // Narrowed (`VICTORY_NARROW_BARRIERS`): read here, where the title's
+    // structures still stand, and taped as what the call waits for.
+    if count > 0 && crate::host::place::narrow_groups() {
+        front(this).put(BARRIER_GROUPS, &[super::groups_wait(count, _groups).word()]);
+        return;
+    }
     front(this).put(BARRIER_GROUPS, &[u64::from(count)]);
 }
 extern "system" fn viewports(this: This, count: u32, items: *const D3D12_VIEWPORT) {
@@ -995,7 +1001,10 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             BARRIER => {
                 super::barrier(list, n as u32, at_or(w, 1));
             }
-            BARRIER_GROUPS => super::barrier_groups(list, n as u32, std::ptr::null()),
+            BARRIER_GROUPS => match super::GroupsWait::from_word(w[0]) {
+                Some(wait) => super::wait_groups(list, wait),
+                None => super::barrier_groups(list, n as u32, std::ptr::null()),
+            },
             VIEWPORTS => state::viewports(list, n as u32, at(w, 1, n)),
             SCISSORS => state::scissors(list, n as u32, at(w, 1, n)),
             BLEND_FACTOR => state::blend_factor(list, at(w, 1, n)),
