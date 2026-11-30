@@ -71,6 +71,10 @@ pub(crate) struct Shader {
     /// ([`bake_name`]).
     #[cfg(windows)]
     pub(crate) bakes: bool,
+    /// Named for skin (`crate::ambient::skin_named`): its probe atlas gets
+    /// the stand-in's light (`VICTORY_SKIN_FILL`).
+    #[cfg(windows)]
+    pub(crate) skin: bool,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
 }
@@ -137,6 +141,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 probe: crate::lightprobe::on().then(|| crate::lightprobe::role(bytes)).flatten(),
                 #[cfg(windows)]
                 bakes: bakes.is_some(),
+                skin: stage != "compute" && crate::ambient::skin_named(bytes),
                 #[cfg(windows)]
                 translated: OnceLock::new(),
             })

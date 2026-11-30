@@ -49,6 +49,18 @@
 //! right after that program, the same estimate taken along the reflected
 //! direction ([`Role::Miss`]); the screen-space resolve that comes next
 //! still writes what it found over it.
+//!
+//! Skin (the title's `MATERIAL_SHEEN_ANISOTROPY_SSS` lighting shaders)
+//! reads the screen probes' radiance atlas itself, and only the traced
+//! passes fill it: without rays its diffuse and scattered light is missing,
+//! and skin keeps its specular alone (plastic faces against a lit body).
+//! `VICTORY_SKIN_FILL` (default on) puts in it, before a frame's first skin
+//! draw, the same value everywhere: the share of the slow mean of the light
+//! around, or the constant ([`fill`]). `VICTORY_SKIN_LAYERS=first|all`
+//! (unset or `off`: left as they are) does the probes' layers too: the first
+//! alone and 0 in the others, or all (filled, a face turns grey against an
+//! orange body indoors). From BrayanOfficiel/VIctory-linux 7591da38, after
+//! Dathinel 1a57fd88 and Linox-IDK's LNX-victory 0f9a071.
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -122,6 +134,38 @@ pub(crate) const MISS_DEPTH: (u8, u32) = (0, 1000);
 /// The miss program's first root constant: which surfaces its rays are of.
 pub(crate) const MISS_OPAQUE: u32 = 0;
 pub(crate) const MISS_ALPHA: u32 = 1;
+/// Where a skin lighting shader reads the probes' radiance atlas (R32_UINT,
+/// 7680x90 on the Series S profile) and their layers (R32_UINT, 160x90x13
+/// there): root parameter and place in its table, in dwords.
+pub(crate) const SKIN_ATLAS: (u8, u32) = (0, 968);
+pub(crate) const SKIN_LAYERS: (u8, u32) = (1, 80);
+
+/// Whether a shader is named for skin (by its name in the container).
+pub(crate) fn skin_named(container: &[u8]) -> bool {
+    const NAME: &[u8] = b"MATERIAL_SHEEN_ANISOTROPY_SSS";
+    container.windows(NAME.len()).any(|w| w == NAME)
+}
+
+/// `VICTORY_SKIN_FILL` (default on; `0`: off): skin's probe atlas gets the
+/// stand-in's light ([`fill`]).
+pub(crate) fn skin_fill() -> bool {
+    crate::toggled!("VICTORY_SKIN_FILL")
+}
+
+fn parse_skin_layers(set: &str) -> Option<bool> {
+    match set.trim() {
+        "first" => Some(true),
+        "all" => Some(false),
+        _ => None,
+    }
+}
+
+/// `VICTORY_SKIN_LAYERS=first|all`: whether the layers are filled too, the
+/// first alone (`Some(true)`) or all; unset or `off`: left as they are.
+pub(crate) fn skin_layers() -> Option<bool> {
+    static SET: OnceLock<Option<bool>> = OnceLock::new();
+    *SET.get_or_init(|| parse_skin_layers(&std::env::var("VICTORY_SKIN_LAYERS").unwrap_or_default()))
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Set {
@@ -601,8 +645,9 @@ void bound_light(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef RAISE
-RWTexture2D<uint> light : register(u0);
+#if defined(RAISE) || defined(FILL)
+// R9G9B9E5 in a 32-bit integer: red in the low 9 bits, then green, blue,
+// and the shared exponent (bias 15) in the top 5.
 float3 unpack(uint v) {
     return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
 }
@@ -615,6 +660,31 @@ uint pack(float3 c) {
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
 }
+#endif
+
+#ifdef FILL
+#ifdef VOLUME
+RWTexture3D<uint> filled : register(u0);
+#else
+RWTexture2DArray<uint> filled : register(u0);
+#endif
+// Skin's probe images (`crate::ambient::fill`): one value everywhere, or
+// (`strength` > 0) in the first layer alone and 0 in the others: the
+// constant, or `level` of the slow mean of the light around.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void fill(uint3 at : SV_DispatchThreadID) {
+    uint w, h, n;
+    filled.GetDimensions(w, h, n);
+    if (at.x >= w || at.y >= h || at.z >= n) return;
+    float3 c = constant > 0.0 ? float3(1.0, 0.98, 0.94) * constant : cells[CELLS].rgb * level;
+    c = any(isnan(c)) || any(isinf(c)) ? 0.0 : max(c, 0.0);
+    filled[at] = (strength > 0.0 && at.z > 0) ? 0u : pack(c);
+}
+#endif
+
+#ifdef RAISE
+RWTexture2D<uint> light : register(u0);
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
@@ -717,6 +787,20 @@ const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 /// Where the slow mean is among the cells (float4s).
 pub(crate) const CELLS_AT: u32 = CELLS as u32;
+/// Views of what [`fill`] writes, a ring.
+/// shortcut: a view must last until its list has run; with one or two fills
+/// a frame the ring is far from coming round.
+const FILL_VIEWS: u32 = 64;
+
+/// The skin fill's pipelines (into a 2D array, into a volume) and its own
+/// view heap: the title's heaps have no unordered-access view of the images.
+struct Fill {
+    flat: ID3D12PipelineState,
+    volume: ID3D12PipelineState,
+    views: ID3D12DescriptorHeap,
+    step: u32,
+    next: std::sync::atomic::AtomicU32,
+}
 
 struct Pass {
     root: ID3D12RootSignature,
@@ -729,6 +813,8 @@ struct Pass {
     reflect: ID3D12PipelineState,
     /// `None`: it did not compile (the others stand all the same).
     bound: Option<ID3D12PipelineState>,
+    /// `None`: it could not be made (the others stand all the same).
+    fill: Option<Fill>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
     stats: ID3D12Resource,
@@ -765,6 +851,24 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let bound = pipeline("BOUND", "bound_light")
         .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"))
         .ok();
+    let fill = (|| -> windows::core::Result<Fill> {
+        let flat = pipeline("FILL", "fill")?;
+        let volume = pipeline("FILL\n#define VOLUME", "fill")?;
+        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        // SAFETY: plain creation and query.
+        let (views, step) = unsafe {
+            let views: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: kind,
+                NumDescriptors: FILL_VIEWS,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
+            (views, device.GetDescriptorHandleIncrementSize(kind))
+        };
+        Ok(Fill { flat, volume, views, step, next: std::sync::atomic::AtomicU32::new(0) })
+    })()
+    .inspect_err(|e| tracing::warn!(error = %e, "no skin fill (VICTORY_SKIN_FILL)"))
+    .ok();
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
@@ -776,6 +880,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         air,
         reflect,
         bound,
+        fill,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
         stats: made(256)?,
@@ -1123,6 +1228,215 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     true
 }
 
+/// For the line every ten seconds: what the skin fill did.
+static SKIN_SAID: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// [`SKIN_SAID`]'s counts: skin draws, those not reading both images at
+/// their places, fills of the atlas, of the layers, images left (not ready or not
+/// fillable), frames with a fill.
+const SKIN_DRAWS: usize = 0;
+const SKIN_NO_ATLAS: usize = 1;
+const SKIN_ATLAS_FILLS: usize = 2;
+const SKIN_LAYER_FILLS: usize = 3;
+const SKIN_LEFT: usize = 4;
+const SKIN_FRAMES: usize = 5;
+
+/// Before a draw of a skin pipeline (`VICTORY_SKIN_FILL` on, the stand-in
+/// on), with the images its shaders read at [`SKIN_ATLAS`] and
+/// [`SKIN_LAYERS`] (none: not both read): without rays, each gets the
+/// stand-in's light at the frame's first skin draw that reads it (the layers
+/// only with `VICTORY_SKIN_LAYERS`). Sets the list's view heap and replaces
+/// its compute root signature and pipeline; whether it recorded anything.
+pub(crate) fn skin_draw(list: &HostList, images: Option<(usize, usize)>) -> bool {
+    use AtomicOrdering::Relaxed;
+    static FILLED: Mutex<(u64, Vec<usize>)> = Mutex::new((u64::MAX, Vec::new()));
+    SKIN_SAID[SKIN_DRAWS].fetch_add(1, Relaxed);
+    let Some((atlas, layers)) = images else {
+        SKIN_SAID[SKIN_NO_ATLAS].fetch_add(1, Relaxed);
+        say_skin();
+        return false;
+    };
+    // With rays the traced passes fill them.
+    if crate::pipeline::builder_runs() {
+        say_skin();
+        return false;
+    }
+    let frame = crate::frame::current();
+    let mut any = false;
+    for (image, how, counted) in [(atlas, Some(false), SKIN_ATLAS_FILLS), (layers, skin_layers(), SKIN_LAYER_FILLS)] {
+        let Some(first_only) = how else {
+            continue;
+        };
+        // Once a frame each.
+        {
+            let mut filled = FILLED.lock().unwrap_or_else(|e| e.into_inner());
+            if filled.0 != frame {
+                *filled = (frame, Vec::new());
+            }
+            if filled.1.contains(&image) {
+                continue;
+            }
+            filled.1.push(image);
+        }
+        if fill(list, image, first_only, counted == SKIN_LAYER_FILLS) {
+            any = true;
+            SKIN_SAID[counted].fetch_add(1, Relaxed);
+        } else {
+            SKIN_SAID[SKIN_LEFT].fetch_add(1, Relaxed);
+        }
+    }
+    if any {
+        static LAST: AtomicU64 = AtomicU64::new(u64::MAX);
+        if LAST.swap(frame, Relaxed) != frame {
+            SKIN_SAID[SKIN_FRAMES].fetch_add(1, Relaxed);
+        }
+    }
+    say_skin();
+    any
+}
+
+/// Every ten seconds of skin draws, an info line with [`SKIN_SAID`].
+fn say_skin() {
+    use AtomicOrdering::Relaxed;
+    // When the last line was said (0: none yet), by the coarse clock: asked
+    // at every skin draw.
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::coarse_ms().max(1);
+    let last = LAST.load(Relaxed);
+    if last == 0 {
+        let _ = LAST.compare_exchange(0, now, Relaxed, Relaxed);
+        return;
+    }
+    if now < last + 10_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let [draws, no_atlas, atlas, layers, left, frames] = std::array::from_fn(|i| SKIN_SAID[i].swap(0, Relaxed));
+    tracing::info!(
+        "skin fill (VICTORY_SKIN_FILL) in the last {:.0} s: {draws} skin draws ({no_atlas} not reading both \
+         the atlas and the layers at their places), {atlas} fills of the probe atlas and {layers} of the \
+         layers in {frames} frames, {left} images left (no light kept yet, the stand-in off, rays on, or not \
+         fillable)",
+        (now - last) as f32 / 1000.0,
+    );
+}
+
+/// One value in every texel of `image` (a texture a skin draw is about to
+/// read: to unordered access, filled, back to shader resource), or in its
+/// first layer alone and 0 in the others: `level` of the slow mean of the
+/// light around, or the constant, packed as R9G9B9E5 into R32_UINT as the
+/// resolve's light is. Sets the list's view heap and replaces its compute
+/// root signature and pipeline; false if it recorded nothing.
+fn fill(list: &HostList, image: usize, first_only: bool, is_layers: bool) -> bool {
+    use std::sync::atomic::Ordering;
+    let (Some(pass), Some(host)) = (pass(), host()) else {
+        return false;
+    };
+    let Some(f) = &pass.fill else {
+        return false;
+    };
+    let (level, constant) = match set() {
+        Set::Off => return false,
+        Set::Estimate(level) => (level, 0.0f32),
+        Set::Constant(level) => (0.0, level),
+    };
+    if constant == 0.0 && !KEPT.load(Ordering::Relaxed) {
+        return false;
+    }
+    let this = image as crate::object::This;
+    let Some(texture) = crate::resource::host_resource(this) else {
+        return false;
+    };
+    // SAFETY: a live resource.
+    let d = unsafe { texture.GetDesc() };
+    let volume = d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    let layers = u32::from(d.DepthOrArraySize);
+    // (R32_UINT, or R32_TYPELESS, holding R9G9B9E5.)
+    let fits = matches!(d.Format.0, 39 | 42)
+        && d.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0
+        && (volume || d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+        && d.SampleDesc.Count <= 1;
+    {
+        static TOLD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+        if told.len() < 32 && !told.contains(&image) {
+            told.push(image);
+            tracing::info!(
+                image = if is_layers { "layers" } else { "atlas" },
+                format = d.Format.0,
+                width = d.Width,
+                height = d.Height,
+                layers,
+                volume,
+                mips = d.MipLevels,
+                flags = d.Flags.0,
+                fits,
+                first_only,
+                "skin fill: a probe image of skin's (VICTORY_SKIN_FILL; filled only if it fits)"
+            );
+        }
+    }
+    if !fits {
+        return false;
+    }
+    let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT,
+        ViewDimension: if volume { D3D12_UAV_DIMENSION_TEXTURE3D } else { D3D12_UAV_DIMENSION_TEXTURE2DARRAY },
+        Anonymous: if volume {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture3D: D3D12_TEX3D_UAV { MipSlice: 0, FirstWSlice: 0, WSize: layers },
+            }
+        } else {
+            D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                Texture2DArray: D3D12_TEX2D_ARRAY_UAV {
+                    MipSlice: 0,
+                    FirstArraySlice: 0,
+                    ArraySize: layers,
+                    PlaneSlice: 0,
+                },
+            }
+        },
+    };
+    const WRITTEN: u32 = D3D12_RESOURCE_STATE_UNORDERED_ACCESS.0 as u32;
+    const READ: u32 =
+        (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE.0 | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE.0) as u32;
+    crate::list::ensure_state(list, this, WRITTEN);
+    list.keep(texture);
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    list.keep(&pass.stats);
+    let slot = f.next.fetch_add(1, Ordering::Relaxed) % FILL_VIEWS;
+    let mut words = [0u32; 16];
+    words[0] = level.to_bits();
+    words[1] = constant.to_bits();
+    words[2] = if first_only { 1.0f32 } else { 0.0 }.to_bits();
+    let l = &list.list;
+    // SAFETY: an open list; a slot of our heap (a ring the list's run comes
+    // before); a live texture the list keeps, in the unordered-access state;
+    // buffers the list keeps. The SRV table is given the image's view too
+    // (the fill reads no depth), as `without_depth` does.
+    unsafe {
+        let cpu = D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: f.views.GetCPUDescriptorHandleForHeapStart().ptr + (slot * f.step) as usize,
+        };
+        let gpu = D3D12_GPU_DESCRIPTOR_HANDLE {
+            ptr: f.views.GetGPUDescriptorHandleForHeapStart().ptr + u64::from(slot * f.step),
+        };
+        host.device.CreateUnorderedAccessView(texture, None::<&ID3D12Resource>, Some(&view), cpu);
+        l.SetDescriptorHeaps(&[Some(f.views.clone())]);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetComputeRoot32BitConstants(0, 16, words.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, gpu);
+        l.SetComputeRootDescriptorTable(2, gpu);
+        l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(5, pass.stats.GetGPUVirtualAddress());
+        l.SetPipelineState(if volume { &f.volume } else { &f.flat });
+        l.Dispatch((d.Width as u32).div_ceil(8), d.Height.div_ceil(8), layers);
+    }
+    uav_barrier(l);
+    crate::list::ensure_state(list, this, READ);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1140,6 +1454,8 @@ mod tests {
             ("AIR", "clear_air"),
             ("REFLECT", "reflect_light"),
             ("BOUND", "bound_light"),
+            ("FILL", "fill"),
+            ("FILL\n#define VOLUME", "fill"),
         ];
         for (part, entry) in passes {
             let code = crate::dxc::compile(&format!("#define {part}\n{SOURCE}"), entry, "cs_5_1");
@@ -1166,6 +1482,17 @@ mod tests {
         assert_eq!(parse_band("0.7"), Some(Band { least: 0.7, most: 4.0, level: 0.8 }));
         assert_eq!(parse_band(""), None);
         assert_eq!(parse_band("x,1"), None);
+    }
+
+    #[test]
+    fn skin_settings() {
+        assert!(skin_named(b"..PS_MATERIAL_SHEEN_ANISOTROPY_SSS_1234.."));
+        assert!(!skin_named(b"..PS_MATERIAL_SHEEN_ANISOTROPY_1234.."));
+        assert!(!skin_named(b"..PS_PLAYER_SKIN_1234.."));
+        assert_eq!(parse_skin_layers(""), None);
+        assert_eq!(parse_skin_layers("off"), None);
+        assert_eq!(parse_skin_layers(" first"), Some(true));
+        assert_eq!(parse_skin_layers("all"), Some(false));
     }
 
     #[test]

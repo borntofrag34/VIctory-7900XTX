@@ -1972,6 +1972,16 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("a rectangle pipeline drawn with another topology");
         }
+        // Skin reads probe images only rays fill: the stand-in's light goes
+        // there first, with our heap, root signature and pipeline set
+        // (`crate::ambient::skin_draw`), which the bind sets back.
+        if p.stages.iter().any(|s| s.shader.skin)
+            && crate::ambient::skin_fill()
+            && crate::ambient::on()
+            && self.skin(list, p)
+        {
+            self.external_compute();
+        }
         if !self.bind(list, p, false) {
             return false;
         }
@@ -3541,6 +3551,34 @@ impl State {
             crate::ambient::note_miss(MissNote::Ran(layer));
         }
         ran
+    }
+
+    /// The probe images a skin draw of `p` reads (`crate::ambient::SKIN_ATLAS`,
+    /// `SKIN_LAYERS`), given the stand-in's light at the frame's first such
+    /// draw (`crate::ambient::skin_draw`). Whether it recorded anything.
+    fn skin(&self, list: &HostList, p: &HostPipeline) -> bool {
+        use crate::ambient::{SKIN_ATLAS, SKIN_LAYERS};
+        // The texture a stage reads at a place of a table.
+        let read = |s: &crate::pipeline::host::Stage, (slot, offset): (u8, u32)| -> Option<usize> {
+            s.translated().used.iter().find(|u| {
+                u.kind == ResourceType::Srv && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset)
+            })?;
+            let Some(Root::Table(table)) = self.roots_ref(false).get(usize::from(slot)) else {
+                return None;
+            };
+            match crate::descriptor::view(table + u64::from(offset) * 4)? {
+                View::Shader(r, _) if r != 0 => Some(r),
+                _ => None,
+            }
+        };
+        // A stage named for skin that reads both: its screen-space passes
+        // (named for it too) do not.
+        let both = p
+            .stages
+            .iter()
+            .filter(|s| s.shader.skin)
+            .find_map(|s| Some((read(s, SKIN_ATLAS)?, read(s, SKIN_LAYERS)?)));
+        crate::ambient::skin_draw(list, both)
     }
 
     /// The view a shader of the bound pipeline reads through a table, at
