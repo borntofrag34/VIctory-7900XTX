@@ -7,6 +7,8 @@
 // API would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+mod um_back;
+
 use std::alloc::{Layout, alloc, dealloc};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
@@ -128,9 +130,18 @@ pub extern "system" fn XMemVirtualAlloc(
         }
         protect = PAGE_NOACCESS;
     }
+    let combined = asked & 0x400 != 0;
     let mut kind = kind & !(PAGES_2M | PAGES_64K_BIT);
     if placeholder {
         kind |= MEM_RESERVE | MEM_RESERVE_PLACEHOLDER;
+    }
+    // `VICTORY_UM=1` (issue #86): committed private memory becomes the card
+    // driver's own; it is shown in whole cells (`victory_gpu::um::CELL`).
+    let backed = um_back::backs(base, size, kind, protect, placeholder);
+    let asked_size = size;
+    let size = if backed { size.next_multiple_of(um_back::CELL) } else { size };
+    if backed {
+        requirements.Alignment = um_back::CELL;
     }
     let mut parameter = MEM_EXTENDED_PARAMETER::default();
     parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
@@ -210,6 +221,11 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
+    if !at.is_null() && backed {
+        victory_gpu::um::span(at as usize, size);
+        um_back::back(at as usize, asked_size.next_multiple_of(4096), combined);
+    }
+    let size = asked_size;
     // (Grand Theft Auto VI asks for its 32-bit heap with kind 0x42000,
     // without the 64 KiB page bits: not `placeholder` above, though the host
     // makes a placeholder of it all the same.)
@@ -2470,6 +2486,11 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     // Splitting and joining placeholders changes nothing they show.
     if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
         victory_gpu::title_memory_freed(address as usize, size);
+    }
+    // A whole allocation the driver backs (`VICTORY_UM=1`): its pool goes.
+    if kind == MEM_RELEASE && um_back::on() {
+        um_back::unback(address as usize);
+        victory_gpu::um::span_gone(address as usize);
     }
     // SAFETY: the title's own arguments.
     unsafe { VirtualFree(address, size, kind) }

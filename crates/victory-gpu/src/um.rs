@@ -706,6 +706,12 @@ fn get() -> Option<&'static Um> {
     }
     UM.get_or_init(|| {
         let um = load();
+        if um.is_some() {
+            // Until the GPU side's hooks are ported (issue #86, stage 3) the
+            // layer's copies do not know the driver's memory: write watching
+            // is blind there and copies may go stale.
+            tracing::warn!("VICTORY_UM=1: unified memory on, but the port is not finished (issue #86 stage 3): for tests only, not for play");
+        }
         if um.is_none() {
             tracing::warn!(
                 "VICTORY_UM=1 but the card's driver has no unified memory (not the RADV of patches/xmem: run through scripts/xmem-env.sh): title memory as without it"
