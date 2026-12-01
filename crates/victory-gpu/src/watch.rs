@@ -5543,6 +5543,9 @@ pub(crate) fn install() {
         }
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
+    // `VICTORY_UM`'s switch is read here, before the handler can ask it: its
+    // first reading allocates, which a fault inside the allocator must not.
+    let _ = crate::um::wanted();
     // SAFETY: the handler only touches our guard state and protections.
     ONCE.call_once(|| unsafe {
         AddVectoredExceptionHandler(1, Some(on_write));
