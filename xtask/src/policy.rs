@@ -16,6 +16,8 @@ const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
+    // Patches to free software the build uses (Mesa, vkd3d-proton, Wine): source text.
+    "patch",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
