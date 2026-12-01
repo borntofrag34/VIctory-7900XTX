@@ -1672,6 +1672,17 @@ impl State {
             return;
         }
         self.host_targets = Some(now);
+        // The list names the bound textures from here on, drawn into or not:
+        // a target the title binds, then replaces and releases before the
+        // list is submitted would otherwise go with its last reference while
+        // the list still names it (`prepare_for` keeps them only when a draw
+        // comes). Kept until the list is reset (trustno1-coder PR #2542).
+        for texture in views.iter().filter_map(|(texture, _)| *texture) {
+            list.keep(texture);
+        }
+        if let Some((texture, _)) = &dsv {
+            list.keep(*texture);
+        }
         let rtvs: Vec<_> = views.iter().map(|(texture, desc)| host.rtv(*texture, desc.as_ref())).collect();
         let dsv = dsv.map(|(texture, record)| host.dsv(texture, record.depth_desc().as_ref()));
         // SAFETY: an open list; the views were just made.
