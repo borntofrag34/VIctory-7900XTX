@@ -1229,6 +1229,28 @@ frame): no cost seen. `play.sh` no longer sets it (the code's default is off; `V
 as a KEY=VALUE brings it back). `play.ps1` (Windows) still sets it. LloydNicholson's `VICTORY_BAKE_WAITS`
 (#66 point 10) only mattered with it on: not taken.
 
+### Textures told of writes the guards miss, upload-ahead races, small texture fixes (issue #66 points 1-7, runs 471-473)
+
+- `VICTORY_ALIAS_WRITES` (on, `=0` as before): our own writes and the kernel's file reads tell the textures of
+  the other addresses that show the same pages (cool_fox PR 136).
+- `VICTORY_GUARD_TELLS` (on, `=0` as before, A/B-able): a write fault that opens a guarded block tells the
+  textures of the block and of the other views of its page (Raptorbk45 fbe18edc).
+- `VICTORY_PARTIAL_WRITTEN` (off, `=1` on, A/B-able): a partly mapped texture read again the frame after a
+  guarded write (VIctory-NVIDIA PR 1793).
+- Upload ahead: a slot flipped ahead waits for the submissions begun when it was queued (anoyarou 74b6c8e0);
+  a list waits for a texture's PENDING state, 10 s at most with a line (fsrajner 702106c3).
+- A stale readback entry is replaced, not left to block a new one (VIctory-NVIDIA PR 686); `first_mip` of a
+  one-slice 2D array (Legendary 524392ec); anisotropic heap samplers keep point mips (VIctory-NVIDIA PR 656);
+  the two-plane present views sRGB planes as UNORM (VIctory-NVIDIA PR 1668, `compose.rs` only).
+
+Town, `VICTORY_AB=10,VICTORY_GUARD_TELLS,VICTORY_PARTIAL_WRITTEN`, both orders (471, 472): GUARD_TELLS
+-0.30 ± 0.40 and -0.12 ± 0.25 ms, PARTIAL_WRITTEN +0.06 ± 0.40 and +0.07 ± 0.25 ms. What they act on: the
+200 lines "a texture picked by index changed after its upload with nothing to tell of it" are all logged
+29-33 s into a run without these (466, 467), at 116 s with ALIAS_WRITES (471, the switches off first) and
+166 s with all on first (472). Boat, run 473 against 470 (separate runs, same settings): the same
+pictures in matched close-ups. Unit tests under Wine: the ported ones pass; `watch` tests that share
+counters fail by order the same on linux-wine.
+
 ### Crashes and races from other Linux AMD lines (issue #65, runs 461-464)
 
 Ported, each in its own commit (point 1, pool blocks retired, came earlier as pull request 71):
