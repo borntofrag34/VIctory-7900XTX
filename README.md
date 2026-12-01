@@ -295,6 +295,10 @@ does (95-97 % busy), and the frame is about the same as at 1080p (boat 38 ms on
 waiting. The VRAM is what the system counts as in use, of 16 GB. No crash or card hang
 in either run.
 
+Video of these settings, 5 minutes of free roam with MangoHud on screen (run 460: 32.2 fps
+average, 1% low 12.1, over 330 s; the town reached from a save another player shared):
+https://rumble.com/v7j7a5a-victory-on-linux-rx-7900-gre-free-roam-4k-from-1440p-fsr-4-quality-32-fps.html
+
 What was found under Wine, with the runs behind each figure, the switches and
 what is still open: [docs/linux-wine.md](docs/linux-wine.md). In short:
 
