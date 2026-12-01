@@ -815,6 +815,17 @@ mod late {
         *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_STEPS_LEARN").is_some_and(|v| v == "1"))
     }
 
+    /// Whether copies of ours are noted ([`copied`]): when the switch can be
+    /// on at all, its own variable or `VICTORY_AB` naming it, so that a phase
+    /// that turns it on knows the copies done before.
+    fn noting() -> bool {
+        #[cfg(all(windows, feature = "diagnostics"))]
+        if crate::ab::bit("VICTORY_CARD_STEPS_LEARN").is_some() {
+            return true;
+        }
+        asked()
+    }
+
     fn pages_of(from: usize, to: usize) -> std::ops::Range<usize> {
         from / PAGE..to.div_ceil(PAGE)
     }
@@ -947,7 +958,7 @@ mod late {
 
     /// A copy of ours has put bytes at `[at, at + len)` of title memory.
     pub(super) fn copied(at: usize, len: usize) {
-        if !asked() {
+        if !noting() {
             return;
         }
         let mut copies = COPIES.lock().unwrap_or_else(|e| e.into_inner());

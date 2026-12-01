@@ -1022,7 +1022,7 @@ Kept (this branch has them, one commit each, with their source in the message):
 | memcpy and memmove of our own under Wine | anoyarou 33ca7a1 | 185-188 | 31.7/34.1 against 32.9/34.8 ms |
 | x86-64-v3 build | VIctory-NVIDIA 603 (part a) | 200-203 | 32.3/32.2 against 33.5/31.7 ms |
 | Land before remap; cache key race; zero only holes; timestamp slots; RVAs past 4 GiB | VIctory-NVIDIA 631, 632, 2cffd2d, 202d285; Raptorbk45 a82b0d4 | 205-212 | the same |
-| Card-step constant buffers learnt and checked, **off** (`VICTORY_CARD_STEPS_LEARN=1`) | Raptorbk45 4f7d65c (from SlaktarnVI) | 205-211 | on: 40.7 against 33.2 ms |
+| Card-step constant buffers learnt and checked, **off** (`VICTORY_CARD_STEPS_LEARN=1`) | Raptorbk45 4f7d65c (from SlaktarnVI); PR #76 (our copies and the flights left out, pages forgotten) | 205-211; 449-452 (issue #78) | before #76, on: 40.7 against 33.2 ms. After #76, in-run A/B: town +0.47 ± 0.63 and +0.39 ± 0.36 ms (submitting thread +0.55 and +0.58 ms), boat +1.5 ± 1.6 and -1.5 ± 1.8 ms (noise). Some 90 fills a frame compared; every one that differed was our copies or the flights; 9 pages learned in one burst in town, 1-30 at the boat, and no fill was ever found written in a wait. Nothing to show it catches a late write, a small cost: stays off |
 
 The copy of our own is the one that matters: `victory.exe` imports `memcpy` and `memmove`
 from `VCRUNTIME140`, which Proton's `vcruntime140.dll` forwards to `ntdll`, and `ntdll`'s
