@@ -1891,6 +1891,35 @@ fn elsewhere(at: usize, len: usize) -> Vec<(usize, Vec<usize>)> {
     crate::inplace::shown_elsewhere(at / BLOCK * BLOCK, at.saturating_add(len))
 }
 
+/// The 64 KiB blocks at other addresses that show pages of `[at, at +
+/// len)` ([`elsewhere`]), each once.
+fn other_blocks(at: usize, len: usize) -> Vec<usize> {
+    let mut others: Vec<usize> = elsewhere(at, len).into_iter().flat_map(|(_, others)| others).collect();
+    others.sort_unstable();
+    others.dedup();
+    others
+}
+
+/// `[at, at + len)` is written in a way the guards do not see (our own
+/// write, a file read the kernel does): the placed textures there change
+/// with no descriptor written, and so do those at every other address that
+/// shows the same pages. A texture viewed at such an address kept the old
+/// bytes until its next look found it changed (21,001 times in a 6.5-minute
+/// session: "a texture picked by index changed after its upload with
+/// nothing to tell of it", every one of them with its blocks shown
+/// elsewhere, most found 2 to 100 frames late; cool_fox PR 136).
+/// `VICTORY_ALIAS_WRITES=0`: the range alone, as before.
+fn written_unseen(at: usize, len: usize) {
+    crate::descriptor::host::remapped(at, len);
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OFF.get_or_init(|| std::env::var_os("VICTORY_ALIAS_WRITES").is_some_and(|v| v == "0")) {
+        return;
+    }
+    for other in other_blocks(at, len) {
+        crate::descriptor::host::remapped(other, BLOCK);
+    }
+}
+
 /// One kernel asking for `pieces` (page ranges in order); by halves if it
 /// fails, as a run across two reservations or into memory that is not
 /// write-watched does. A piece alone is left to [`writes`]. Adds what was
@@ -4530,7 +4559,7 @@ pub fn writing(at: usize, len: usize) {
         let _ = opened;
     }
     // A placed texture there changes with no descriptor written.
-    crate::descriptor::host::remapped(at, len);
+    written_unseen(at, len);
 }
 
 /// The kernel writes title memory `[at, at + len)` until what this returns
@@ -4599,7 +4628,7 @@ pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
             }
         }
     }
-    crate::descriptor::host::remapped(at, len);
+    written_unseen(at, len);
     KernelWrite(first, if len == 0 { first } else { last })
 }
 
@@ -6365,6 +6394,18 @@ mod tests {
         }
         // SAFETY: the section's last reference.
         unsafe { CloseHandle(section as *mut std::ffi::c_void) };
+    }
+
+    /// A write the guards do not see (our own, a file read) at one view of
+    /// some pages names the other views of them too, so that the textures
+    /// placed there are looked at again.
+    #[test]
+    fn a_write_unseen_at_one_view_names_the_other_views() {
+        const SIZE: usize = 2 * BLOCK;
+        let (section, one, two) = two_views(SIZE);
+        assert_eq!(other_blocks(one, SIZE), vec![two, two + BLOCK]);
+        assert_eq!(other_blocks(two + BLOCK, 16), vec![one + BLOCK]);
+        drop_views(section, &[one, two], SIZE);
     }
 
     /// The title wrote the pages of a guarded texture through another view
