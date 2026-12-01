@@ -68,6 +68,10 @@
 #                                     8th (the fork's pull request 64): neutral in town (runs
 #                                     374-375), where texture refreshes cost 4 ms over all threads;
 #                                     a write through another view is seen up to 64 frames later
+#   VICTORY_CLAMP_SCAN=1              a batched argument clamp is one group with a prefix sum
+#                                     (the fork's pull request 94, ReVIctory a2da39a3): town
+#                                     -0.49 and -0.32 ms a frame at the same draws (runs 522-523),
+#                                     the same records refused (0); VICTORY_CLAMP_SCAN=0 as before
 # mimalloc is not a setting but a build feature, on by default since pull request 64 (about
 # 1 ms a frame less in town, 0.6 GB more memory, runs 374-375): VICTORY_ALLOCATOR=system as a
 # KEY=VALUE gives our code the process heap back in the same victory.exe.
@@ -127,5 +131,5 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_NAN_SCRUB=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_SKIP_BINK=intro \
-    VICTORY_TEXTURE_HASH_EVERY=64 \
+    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 \
     "${fsr[@]}" "${settings[@]}"
