@@ -2512,6 +2512,24 @@ gamescope 3.17) opened some 430 zenity windows within 30 s, then gamescope abort
 ("IWaitable hung up") and took the GNOME session with it. The kernel logged no card
 fault. Not needed: the title puts out 4K itself.
 
+### ReVIctory's pull requests in the game (issue #90, runs 496-, 2026-12-01)
+
+Five ports from ReTerryDavis/ReVIctory (Windows, RX 9070 XT), measured one after the other,
+each on top of what was kept before it. Town runs: Gapfels' save, `town-keys.txt`, 300 s read
+from 150 s, play-1080p.sh's settings with FSR 4.1.2; a whole-run comparison is fitted on the
+draws (each frame line of 500 draws or more, `ms = a + b·draws + c·[build]`). Boat: our save,
+frames kept, the close-up at frame 8192.
+
+**Pull request 85, snapshots and card steps** (`f7e4ad40`, `b771f9e5`; no switch, the same
+results by construction): `Shadow`'s snapshot in one sweep from 32 pending ranges on, and the
+card steps' levels from an index from 262,144 pairs on. Town by turns, base 496/499 and
+with it 497/498: 26.7 and 27.2 ms against 25.9 and 26.2, **-1.37 ± 0.56 ms at the same
+draws** (residual sd 3.0); the submitting thread 21.4/20.0 ms against 19.0/20.0; the card
+92-96 % busy in all four. The load average was 13 at the end of run 499 (2 at the start;
+what loaded it was not seen), the base run that came last: the gain is not claimed, no
+cost shown. Boat (run
+500): the close-up clean (beard, shirt, cap), the trees there. Merged.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
