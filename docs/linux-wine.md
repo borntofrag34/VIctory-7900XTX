@@ -2369,7 +2369,9 @@ reads it as the form does), `frame-stats.py` from 120 or 140 s:
 | Submitting thread worked | 30.9 ms | 25.1 ms |
 | Card busy | 95 % | 97 % |
 | VRAM in use (log's memory lines, median) | 14,797 MB | 14,239 MB |
-| RAM (MangoHud, mean / peak) | 30.0 / 32.4 GB | 30.2 / 32.1 GB |
+| RAM in use, system (MangoHud, mean / peak) | 30.0 / 32.4 GB | 30.2 / 32.1 GB |
+| of it the game's (7 GB in use before the launch) | about 23 GB | about 23 GB |
+| Process resident set (mean / peak) | 14.9 / 17.7 GB | 15.9 / 17.2 GB |
 
 The card sets the pace here, where at 1080p it was the submitting thread with the card at
 about 92 %. The frame is close to 1080p's (town 25.6-26.8 ms in runs 340-342, boat 38 ms
