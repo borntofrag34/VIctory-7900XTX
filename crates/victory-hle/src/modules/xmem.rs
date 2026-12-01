@@ -454,6 +454,12 @@ struct Section {
     /// its bytes are there and not in the section.
     home: AtomicUsize,
     at_home: Box<[std::sync::atomic::AtomicU64]>,
+    /// With `VICTORY_UM=1` and the patched RADV (issue #86): the driver's pool
+    /// that holds the pages' bytes, and its window (all of them, mapped for
+    /// us). The section's own file then holds nothing: every page is shown
+    /// from the pool (`victory_gpu::um::lazy::bind`) and written through the
+    /// window ([`Section::window`]).
+    um: Option<(u32, usize)>,
 }
 
 /// [`Section::home`] of a section whose pages the title shows at more than
@@ -472,6 +478,10 @@ impl Section {
     /// costs that once per page.
     /// `VICTORY_SECTION_WINDOW=0`: a view for each write, as before.
     fn window(&self, index: usize, n: usize) -> Option<usize> {
+        // The driver's pool holds the bytes (`VICTORY_UM=1`).
+        if let Some((_, window)) = self.um {
+            return (index + n <= self.pages).then_some(window + index * PAGE);
+        }
         // (Under Wine: pages at home have their bytes there, [`runs`].)
         if let Some(at) = self.homed(index, n) {
             return Some(at);
@@ -488,6 +498,9 @@ impl Section {
     fn kept(&self, index: usize, n: usize) -> Option<usize> {
         use std::sync::atomic::Ordering;
         use windows_sys::Win32::System::Memory::{FILE_MAP_WRITE, MapViewOfFile};
+        if self.um.is_some() {
+            return self.window(index, n);
+        }
         if index + n > self.pages {
             return None;
         }
@@ -613,6 +626,10 @@ fn home_for(base: usize, len: usize, slice: &Slice) -> Option<usize> {
         .copied()
         .find(|&(at, size)| at <= base && base + len <= at + size)?;
     let section = &slice.section;
+    // Pages of the driver's pool are not the section's file.
+    if section.um.is_some() {
+        return None;
+    }
     let was = section.home.load(Ordering::Acquire);
     if (was != 0 && was != first) || section.pages * PAGE > bytes || base != first + slice.index * PAGE {
         return None;
@@ -811,6 +828,9 @@ impl Drop for Section {
             };
         }
         victory_gpu::title_memory_section_gone(self.handle as usize);
+        if let Some((id, _)) = self.um {
+            victory_gpu::um::pool_gone(id);
+        }
         if let Some(fd) = self.fd {
             wine_map::close(fd);
         }
@@ -1045,16 +1065,36 @@ pub extern "system" fn XMemAllocatePhysicalPages(
     // For the GPU side's in-place census: only a committed section can be
     // opened as a host heap.
     victory_gpu::title_memory_section(handle as usize, size as u64, on_wine());
+    // `VICTORY_UM=1` with the patched RADV (issue #86, from
+    // lobomfz/VIctory-xmem): the pages' bytes are a pool of the card driver's,
+    // paged between the PC's memory and the card (`um::residency`).
+    let um = if um_back::on() {
+        let pool = victory_gpu::um::pool(size as u64, false, true);
+        match pool {
+            Some((id, window)) => {
+                victory_gpu::um::lazy::warm_pool(id);
+                Some((id, window))
+            }
+            None => {
+                tracing::warn!(n, "unified memory: no pool of the driver's for physical pages; a section as before");
+                victory_gpu::um::refuse();
+                None
+            }
+        }
+    } else {
+        None
+    };
     let section = Arc::new(Section {
         handle,
         pages: n,
         window: std::sync::OnceLock::new(),
         committed: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
-        fd: wine_map::fd_of(handle),
+        fd: if um.is_some() { None } else { wine_map::fd_of(handle) },
         home: AtomicUsize::new(0),
         at_home: (0..n.div_ceil(64)).map(|_| std::sync::atomic::AtomicU64::new(0)).collect(),
+        um,
     });
-    if wine_map::on() && section.fd.is_none() {
+    if wine_map::on() && section.fd.is_none() && section.um.is_none() {
         tracing::warn!(n, "the host gave no file descriptor for a section of physical pages: its pages cannot be shown (VICTORY_WINE_MAP=0 shows them as views)");
     }
     let mut table = page_table_mut();
@@ -2153,6 +2193,19 @@ fn split(base: usize, len: usize) {
 /// The system calls of [`map`]; `own`: the placeholder at `base` is `len`
 /// long already.
 fn show(base: usize, len: usize, slice: &Slice, own: bool) -> bool {
+    // The driver's pool (`VICTORY_UM=1`): bound there, shown to the CPU at its
+    // first touch and to the card when it reads it (`um::lazy`).
+    if let Some((id, _)) = slice.section.um {
+        if !wine_map::holds(base) {
+            split(base, len);
+        }
+        let bound = counted(Call::Map, || victory_gpu::um::lazy::bind(id, (slice.index * PAGE) as u64, len, base));
+        if bound != Some(true) {
+            tracing::warn!(address = format_args!("{base:#x}"), len, "unified memory: the driver did not bind physical pages there");
+            return false;
+        }
+        return true;
+    }
     if wine_map::holds(base) {
         // Under Wine, with renderer port 1: the title's 32-bit graphics pages
         // as memory of their own ([`home_on`]).
@@ -2218,6 +2271,10 @@ fn show(base: usize, len: usize, slice: &Slice, own: bool) -> bool {
 /// `[base, base + len)` away: a placeholder again, or reserved. Whether the
 /// host did.
 fn hide(base: usize, len: usize) -> bool {
+    // Pages of the driver's pool (`VICTORY_UM=1`).
+    if um_back::on() && let Some(gone) = victory_gpu::um::lazy::unbind(base, len) {
+        return gone;
+    }
     if wine_map::holds(base) {
         leave_home(base, len);
         return wine_map::hide(base, len);

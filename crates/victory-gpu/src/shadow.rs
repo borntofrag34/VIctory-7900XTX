@@ -3523,6 +3523,11 @@ impl Shadow {
     /// and keeps the copy alive until the list is reset.
     pub(crate) fn refresh(self: &Arc<Self>, list: &HostList, address: u64, len: u64) {
         if self.in_place {
+            // `VICTORY_UM=1`: pages the driver shows lazily are shown to the
+            // card before it reads them, and their reading heats them for
+            // the card's memory (from lobomfz/VIctory-xmem's host.rs).
+            crate::um::lazy::want(address as usize, len as usize);
+            crate::um::heat_from(address as usize, len as usize);
             list.keep_in_place(self);
             return;
         }
@@ -5899,7 +5904,21 @@ pub(crate) fn spans() -> Vec<(u64, u64, bool)> {
 /// len)`, made on first use. A `len` of 0 or 1 is an ask without a length
 /// (a root view: the caller reads on to the copy's end).
 pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
-    lookup(address, len, false)
+    card_reads(lookup(address, len, false), address, len)
+}
+
+/// `VICTORY_UM=1`: what the card is to read of a copy in the driver's memory
+/// is shown to it (from lobomfz/VIctory-xmem's shadow.rs): the asked range, or
+/// with an ask without a length the copy from the address on.
+fn card_reads(found: Option<Arc<Shadow>>, address: u64, len: u64) -> Option<Arc<Shadow>> {
+    if crate::um::wanted()
+        && let Some(shadow) = &found
+        && shadow.place.is_some()
+    {
+        let len = if len <= 1 { shadow.left(address) } else { len };
+        crate::um::lazy::want(address as usize, len as usize);
+    }
+    found
 }
 
 /// As [`find`], for an ask that is done with the copy when its list has

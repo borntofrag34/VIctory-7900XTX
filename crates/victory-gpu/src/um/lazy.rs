@@ -168,7 +168,9 @@ fn reveal(page: usize) {
 }
 
 pub(crate) fn want(at: usize, len: usize) {
-    if len == 0 || at >= SPACE.1 {
+    // (Asked for every in-place copy a list binds: nothing while the layer is
+    // off, as renderer port 1's copies are in place too.)
+    if len == 0 || at >= SPACE.1 || !super::wanted() {
         return;
     }
     let (first, last) = (at >> 16, (at.saturating_add(len).min(SPACE.1) - 1) >> 16);

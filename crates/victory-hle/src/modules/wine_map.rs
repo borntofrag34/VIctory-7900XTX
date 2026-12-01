@@ -72,6 +72,13 @@ static DIRECT: LazyLock<Option<Direct>> = LazyLock::new(|| {
         tracing::info!("title pages are shown as views in placeholders (VICTORY_WINE_MAP=0)");
         return None;
     }
+    // `VICTORY_UM=1` (issue #86): the driver binds the title's pages in real
+    // placeholders, as in lobomfz/VIctory-xmem (`um::lazy` replaces them one
+    // 64 KiB page at a time); plain reservations would refuse that.
+    if victory_gpu::um::wanted() {
+        tracing::info!("title pages are shown by the card driver in placeholders (VICTORY_UM=1): the host's mmap is not used");
+        return None;
+    }
     match find().and_then(|direct| probe(&direct).map(|()| direct)) {
         Ok(direct) => {
             tracing::info!(
