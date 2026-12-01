@@ -372,6 +372,9 @@ fn want(at: usize, len: usize) {
 }
 
 pub(crate) fn covers(at: u64, len: u64) -> bool {
+    if !wanted() {
+        return false;
+    }
     let end = at.saturating_add(len.max(1));
     if at < SPACE.0 as u64 || end > SPACE.1 as u64 {
         return false;
@@ -1443,7 +1446,7 @@ pub fn span_gone(at: usize) {
 }
 
 pub(crate) fn holds(at: usize, len: usize) -> bool {
-    inside(at, len) && marked(&SHOWN, at, len).all(|shown| shown)
+    wanted() && inside(at, len) && marked(&SHOWN, at, len).all(|shown| shown)
 }
 
 pub(crate) fn resident(at: usize, len: usize) -> bool {
@@ -1563,6 +1566,10 @@ pub(crate) fn dedicated_vram(at: usize, len: usize) -> bool {
 }
 
 pub(crate) fn blind(start: usize, end: usize) -> bool {
+    // (Asked at every write watch question: nothing to look at while off.)
+    if !wanted() {
+        return false;
+    }
     let (start, end) = (start.max(SPACE.0), end.min(SPACE.1));
     start < end && marked(&SHOWN, start, end - start).any(|shown| shown)
 }

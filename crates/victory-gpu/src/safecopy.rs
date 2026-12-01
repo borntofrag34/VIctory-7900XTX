@@ -493,9 +493,57 @@ pub(crate) fn on() -> bool {
 /// Of the two ranges, what is not title memory must be valid, and no Rust
 /// reference may cover the destination. [`on`] must have been asked.
 pub(crate) unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    // `VICTORY_UM=1`: pages the driver shows lazily are read and written
+    // through their pool's window (from lobomfz/VIctory-xmem's safecopy.rs).
+    if crate::um::lazy::touches(src as usize, len) || crate::um::lazy::touches(dst as usize, len) {
+        // SAFETY: the caller's.
+        return unsafe { through(dst, src, len) };
+    }
     // SAFETY: a fault on either side leaves through the failing exit
     // ([`failing_exit`]); the rest is the caller's.
     unsafe { victory_safe_copy(dst, src, len) != 0 }
+}
+
+/// [`copy`] over title memory the driver shows lazily (`crate::um::lazy`):
+/// piece by piece, a page bound to a pool through the pool's window, a page
+/// reserved and not bound fails the copy, plain memory as [`copy`] does.
+unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    use crate::um::lazy::{Piece, read_through, refused, run, wrote_through};
+    let mut done = 0;
+    while done < len {
+        let (from, n) = run(src as usize + done, len - done);
+        let (to, m) = run(dst as usize + done, len - done);
+        let n = n.min(m);
+        let from = match from {
+            Piece::Plain => src as usize + done,
+            Piece::Through(window) => {
+                read_through(n);
+                crate::um::residency::read_through(src as usize + done, n);
+                window
+            }
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        let to = match to {
+            Piece::Plain => dst as usize + done,
+            Piece::Through(window) => {
+                wrote_through(n);
+                window
+            }
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        // SAFETY: as [`copy`]'s; a window is the pool's own mapping.
+        if unsafe { victory_safe_copy(to as *mut u8, from as *const u8, n) } == 0 {
+            return false;
+        }
+        done += n;
+    }
+    true
 }
 
 /// For the fault handler: where a fault at instruction `at` is to go on, if

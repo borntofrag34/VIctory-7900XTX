@@ -1007,6 +1007,11 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
     use std::sync::atomic::Ordering::SeqCst;
     use windows_sys::Win32::System::Memory::GetWriteWatch;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    // `VICTORY_UM=1`: memory the card driver shows is its mapping, not
+    // write-watched memory (from lobomfz/VIctory-xmem's watch.rs).
+    if crate::um::blind(first * PAGE, last * PAGE) {
+        return None;
+    }
     let keep_ref = keep_refusals();
     if keep_ref && refusals(|r| r.contains(&(first, last))) {
         return None;
@@ -5389,6 +5394,21 @@ pub(crate) fn install() {
         let r = unsafe { &*(*info).ExceptionRecord };
         const READ: usize = 0;
         const WRITE: usize = 1;
+        // `VICTORY_UM=1`: a page of title memory the driver shows lazily is
+        // mapped at its first touch (`crate::um::lazy`; from
+        // lobomfz/VIctory-xmem's watch.rs), and the access goes on.
+        // shortcut: xmem materializes under the guards' claims
+        // (`open_touched`), as a lazy page may be guarded too. Only physical
+        // pages are lazy (`um::lazy::bind`, issue #86 stage 2b, not ported
+        // yet): take the claims here when they are.
+        if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+            && r.NumberParameters >= 2
+            && crate::um::lazy::pending(r.ExceptionInformation[1])
+            && crate::um::lazy::materialize(r.ExceptionInformation[1])
+        {
+            crate::um::lazy::touched(r.ExceptionAddress as usize);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
         // A fault of our own copies (`crate::safecopy`): whatever it is, if
         // it is not a block we guard, the copy fails and goes on from there.
         let ours = crate::safecopy::failing_exit(r.ExceptionAddress as usize);
