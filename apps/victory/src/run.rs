@@ -256,6 +256,14 @@ pub fn run(
             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
         }
     }
+    // The title's submission thread puts its cache-flush list in the call of
+    // the lists around it (VICTORY_TITLE_SUBMIT_MERGE; off without it).
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::submit_merge::apply_asked(image.base(), size) };
+    }
     // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
     // VICTORY_UPSCALER; each off without it). With a FidelityFX profile
     // (VICTORY_FSR_4K) the output size alone: the profile has its own scale
