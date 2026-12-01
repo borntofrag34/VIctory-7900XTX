@@ -1155,6 +1155,15 @@ pub(crate) fn ready(
     })
 }
 
+/// The host view heap at `key` (its address) is going: its run of slots
+/// goes with it ([`ready`]).
+pub(crate) fn release_heap(key: usize) {
+    let mut guard = MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(m) = guard.as_mut() {
+        m.heaps.remove(&key);
+    }
+}
+
 /// `VICTORY_BVH_TRACE=1`: the sizes the builder is asked for (its program of
 /// one thread that stores a structure's compacted size) and when title memory
 /// has them, and the copies to a place of that size.
