@@ -169,6 +169,41 @@ fn a_rewritten_back_texture_after_reuse_is_read_back() {
     host.execute(&[&list]);
 }
 
+/// A render target of a kind copied back, written by a draw or a clear,
+/// is read back as a texture shaders write is (the title's water reads a
+/// 256x256 R8_UNORM target on the CPU; trustno1-coder/VIctory-NVIDIA PR
+/// 4674); `VICTORY_TEXTURE_BACK_TARGETS=0` leaves it.
+#[test]
+fn a_written_target_of_a_kind_copied_back_is_read_back() {
+    const CHILD: &str = "VICTORY_TEST_TEXBACK_TARGETS";
+    let Some(on) = std::env::var_os(CHILD) else {
+        for on in ["1", "0"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                .env(CHILD, on)
+                .env("VICTORY_D3D12_WARP", "1")
+                .env("VICTORY_TEXTURE_BACK", "8x8f41")
+                .env("VICTORY_TEXTURE_BACK_TARGETS", on)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
+    let Some(host) = crate::host::host() else {
+        eprintln!("texture readback test skipped: no D3D12 WARP device");
+        return;
+    };
+    let owner = texture(1, 1, D3D12_TEXTURE_LAYOUT_UNKNOWN);
+    let title = owner.as_raw().cast();
+    let list = host.new_list().unwrap();
+    list.target_written(title);
+    list.close();
+    let wanted = usize::from(on == "1");
+    assert_eq!(list.recorded_texture_readbacks(), wanted, "targets copied back: {on:?}");
+    host.execute(&[&list]);
+}
+
 fn verify_readback(host: &crate::host::Host, slices: u16) {
     let owner = texture(slices, 3, D3D12_TEXTURE_LAYOUT_UNKNOWN);
     let title = owner.as_raw().cast();

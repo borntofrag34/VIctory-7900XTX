@@ -1236,6 +1236,13 @@ fn create() -> windows::core::Result<Host> {
         }
         // the widest wave the GPU runs: 32 (NVIDIA) gets console wave64 compute programs whose
         // cross-lane code stays in 32-lane halves translated for waves of 32
+        let mut o3 = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
+        if device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, (&raw mut o3).cast(), size_of_val(&o3) as u32)
+            .is_ok()
+        {
+            tracing::info!(casting_fully_typed = o3.CastingFullyTypedFormatSupported.as_bool(), "host format casts");
+        }
         let mut o1 = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
         if device
             .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut o1).cast(), size_of_val(&o1) as u32)
@@ -8224,6 +8231,32 @@ impl HostList {
                 }
             }
             None => deferred.back_wanted.extend(crate::texback::Target::new(resource, format, view)),
+        }
+    }
+
+    /// A draw being prepared renders into title texture `resource`, or a
+    /// clear clears it: as [`Self::texture_written`], the whole texture.
+    /// Only unordered access was copied back before, but the title's CPU
+    /// also reads targets: its water reads a 256x256 R8_UNORM target around
+    /// the player about ten times a second, and found memory nothing had
+    /// written, so rivers and pools pushed the player and vehicles out
+    /// (trustno1-coder/VIctory-NVIDIA PR 4674, issue 4533).
+    /// `VICTORY_TEXTURE_BACK_TARGETS=0`: targets are not copied back.
+    pub(crate) fn target_written(&self, resource: crate::object::This) {
+        if crate::toggled!("VICTORY_TEXTURE_BACK_TARGETS") {
+            if crate::texback::wanted_format(resource).is_none() {
+                return;
+            }
+            static TARGETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = TARGETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::info!(
+                    count = n,
+                    kind = ?crate::resource::texture_kind(resource),
+                    "a render target of a kind copied back is written (VICTORY_TEXTURE_BACK_TARGETS)"
+                );
+            }
+            self.texture_written(resource, None);
         }
     }
 

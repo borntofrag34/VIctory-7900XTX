@@ -7,10 +7,20 @@
 //! nothing had written (run rw1, `VICTORY_READ_WATCH=1`: about 30 places in
 //! the title read those two kinds), and boats sank.
 //!
+//! Inland water is the same, through a render target as well
+//! (trustno1-coder/VIctory-NVIDIA PR 4674, issue 4533): a 256x256 R8_UNORM
+//! target around the player (128 where the water is calm), read about ten
+//! times a second, and, when the player enters a river, lookup tables
+//! compute passes write (2048x128 and 4096x64 R8_UINT, 4096x64 R16_UINT).
+//! Without them rivers and pools pushed the player and vehicles out like a
+//! strong current. 64x64 R8G8_UINT was read once.
+//!
 //! For textures of the kinds in `VICTORY_TEXTURE_BACK` (comma-separated
-//! `<width>x<height>f<format>`; unset or `1`: the four water formats found by
-//! the upstream trace; `0`: none), a list copies the mip and slices exposed by each
-//! bound texture UAV into a read-back buffer when it closes. Once the list
+//! `<width>x<height>f<format>`; unset or `1`: the four ocean formats found by
+//! the upstream trace and the five above; `0`: none), a list copies the mip
+//! and slices exposed by each bound texture UAV, and the whole of a render
+//! target a draw or a clear writes (`VICTORY_TEXTURE_BACK_TARGETS=0`: not
+//! targets), into a read-back buffer when it closes. Once the list
 //! has run, those texels are tiled into the texture's title memory.
 //! The periodic landing log counts valid UAV bindings on readbacks that
 //! reach the write to title memory. It follows the existing `copied` counter.
@@ -34,7 +44,8 @@ use crate::object::This;
 fn kinds() -> &'static [(u64, u32, u32)] {
     static KINDS: OnceLock<Vec<(u64, u32, u32)>> = OnceLock::new();
     KINDS.get_or_init(|| {
-        const DEFAULT: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
+        const DEFAULT: &str =
+            "256x256f41,256x256f16,64x64f16,128x128f36,256x256f61,64x64f50,2048x128f62,4096x64f62,4096x64f57";
         let list = match std::env::var("VICTORY_TEXTURE_BACK").as_deref() {
             Ok("1") | Err(_) => DEFAULT.to_owned(),
             Ok(spec) => spec.to_owned(),
