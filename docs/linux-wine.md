@@ -1215,6 +1215,24 @@ asked of Linux's `PAGEMAP_SCAN` without Wine's lock; their guards' later forms) 
 measured again here, where the write watch and the guards cost six to twelve times more.
 Not done yet. `tools/gapfels-data.sh` (beside the logs) makes such a data folder.
 
+### Legacy multiply-add fused, as RDNA 2 runs it (pull request 74, runs 457-460)
+
+`v_mac_legacy_f32` and `v_mad_legacy_f32` become one multiply-add of flushed sources, with the legacy
+rule that a zero factor gives `+0 + c` (UwUCammie, from fsrajner/VIctory-7900XTX c36478c3, fxceless
+f6a09d3; issue #67 point 4: faces' lips). On unless `VICTORY_LEGACY_FUSED=0`; the shader cache's key
+changes only while it is on. 195 of 25,790 programs refused, as before (`victory shaders`); `valu_tests`
+40 of 40 on the card under Wine, its own test over 1,728 cases among them. Town, one run a side: 24.4 ms
+on against 24.6 off (runs 460, 459). Boat cutscene, one run a side with frames kept (457, 458): the
+close-ups' mouths alike on and off at 960x540, neither pinched; the defect it was made for was not
+seen here before it either. Merged by the rule for neutral changes. How many programs change was
+not counted (6,040 on their line).
+
+Runs 449-460 (2026-12-01) were launched with a settings line cut after `VICTORY_FIDELITYFX_DIR=Z:\home`
+(zsh's `echo` took `\c` for its end-of-output escape): no FSR 4 DLL, and none of `VICTORY_FSR_4K=native`,
+`VICTORY_ASK_ONE_WAVE`, `VICTORY_SWEEP_ASYNC`, `VICTORY_NAN_SCRUB`, `VICTORY_AMBIENT_SPECULAR_BOUND`,
+`VICTORY_SKIP_BINK`, `VICTORY_TEXTURE_HASH_EVERY=64`. Their A/B and on/off figures compare like with like,
+not with `play-1080p.sh`'s frame.
+
 ### Killed lanes go on with their quad (anoyarou d8d7473, runs 267 and 274)
 
 A candidate for the smoke flares' blocks: a pixel program's killed lanes left at once, so
