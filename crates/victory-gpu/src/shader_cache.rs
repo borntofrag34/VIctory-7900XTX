@@ -134,6 +134,11 @@ fn build() -> [u8; 32] {
             }
             bytes.push(0);
         }
+        // Only when on, so the translations cached without it keep their key.
+        if victory_shader::emit::early_depth() {
+            tracing::info!("VICTORY_EARLY_DEPTH=1: pixel shaders with DEPTH_BEFORE_SHADER get ForceEarlyDepthStencil");
+            bytes.extend_from_slice(b"VICTORY_EARLY_DEPTH=1\0");
+        }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         // Renderer port 5 (`VICTORY_PORT_CBV=1`): constant buffers read as raw
