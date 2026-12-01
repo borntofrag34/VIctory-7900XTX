@@ -152,6 +152,12 @@ fn build() -> [u8; 32] {
             0 => {}
             stages => bytes.extend_from_slice(format!("VICTORY_SINGLE_LATCH={stages}").as_bytes()),
         }
+        // The form of legacy products (`VICTORY_LEGACY_MUL`), likewise only
+        // when set: a set of translations of its own per form.
+        if let Some(form) = victory_shader::emit::legacy_mul_key() {
+            bytes.extend_from_slice(b"VICTORY_LEGACY_MUL=");
+            bytes.extend_from_slice(form.as_bytes());
+        }
         bytes
     });
     let mut hash = blake3::Hasher::new();

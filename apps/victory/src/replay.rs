@@ -463,7 +463,11 @@ fn retranslate(folder: &std::path::Path, into: &std::path::Path, view_limit: u32
         .map(|w| w.1.as_str())
         .filter(|h| !kept.join(format!("{h}.cdxil")).exists())
         .collect();
-    if !missing.is_empty() {
+    // `VICTORY_RETRANSLATE_KEPT=1`: only the containers kept beside the
+    // capture (a second translation with other switches; the title's files
+    // are not read again for the few that are in none of them).
+    let kept_only = std::env::var_os("VICTORY_RETRANSLATE_KEPT").is_some_and(|v| v == "1");
+    if !missing.is_empty() && !kept_only {
         println!("{} of {} containers are looked for in the title's files", missing.len(), wanted.len());
         for root in crate::default_paths(Vec::new())? {
             for entry in walkdir::WalkDir::new(root).into_iter().filter_map(std::result::Result::ok) {

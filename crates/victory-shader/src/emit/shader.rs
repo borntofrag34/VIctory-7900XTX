@@ -250,6 +250,8 @@ pub(crate) struct Shader {
     pub flags: u64,
     /// Heap handles made with a non-uniform index.
     pub nonuniform_handles: u32,
+    /// Legacy products (`v_mul_legacy_f32`...) that test a factor on zero.
+    pub zero_tests: u32,
     /// A compute shader with this thread-group size.
     pub threads: Option<[u32; 3]>,
     /// The wave size a compute shader requires (`WaveSize`).
@@ -306,6 +308,7 @@ impl Shader {
             root_uavs: Vec::new(),
             flags: 0,
             nonuniform_handles: 0,
+            zero_tests: 0,
             threads: None,
             wave_size: None,
             lds_dwords: 0,

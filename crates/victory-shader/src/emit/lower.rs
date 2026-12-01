@@ -70,6 +70,9 @@ pub(crate) struct Lowered {
     /// Heap handles made with a non-uniform index.
     #[cfg(test)]
     pub nonuniform_handles: u32,
+    /// Legacy products that test a factor on zero.
+    #[cfg(test)]
+    pub zero_tests: u32,
     /// Whether the program uses wave operations.
     #[cfg(test)]
     pub wave_ops: bool,
@@ -1530,6 +1533,59 @@ thread_local! {
     pub(super) static TEST_F16_NEAREST: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// How `v_mul_legacy_f32` and its kin are written (`VICTORY_LEGACY_MUL`, an
+/// experiment; part of the shader cache's key).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LegacyMul {
+    /// Unset: 0 times anything is 0, as the console computes it.
+    Exact,
+    /// `plain`: the host's product (0 times an infinity or no number is no
+    /// number). Not right; an upper bound of what the exact forms cost.
+    Plain,
+    /// `or`: a zero factor tested by two comparisons (the form of hosts that
+    /// are not RDNA), each factor's test shared by the products it is in.
+    /// Exact.
+    Or,
+    /// `data`: as `or`, and a factor computed only from what the program
+    /// reads (memory, constants, inputs) by sums, products and the like is
+    /// taken to be finite (`Module::finite_data`): 0 times an infinity or no
+    /// number the program computes (a reciprocal of 0, a logarithm of 0) is
+    /// still 0; 0 times one it reads is not.
+    Data,
+}
+
+fn legacy_mul_form() -> LegacyMul {
+    #[cfg(test)]
+    if let Some(form) = TEST_LEGACY_MUL.get() {
+        return form;
+    }
+    static FORM: std::sync::OnceLock<LegacyMul> = std::sync::OnceLock::new();
+    *FORM.get_or_init(|| match std::env::var("VICTORY_LEGACY_MUL").as_deref() {
+        Ok("plain") => LegacyMul::Plain,
+        Ok("or") => LegacyMul::Or,
+        Ok("data") => LegacyMul::Data,
+        _ => LegacyMul::Exact,
+    })
+}
+
+/// The form of legacy products for a cache's key: `None` for the exact one
+/// (`VICTORY_LEGACY_MUL` unset or unknown), so that its translations keep
+/// their key.
+pub fn legacy_mul_key() -> Option<&'static str> {
+    match legacy_mul_form() {
+        LegacyMul::Exact => None,
+        LegacyMul::Plain => Some("plain"),
+        LegacyMul::Or => Some("or"),
+        LegacyMul::Data => Some("data"),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice for [`legacy_mul_form`], for its thread only.
+    pub(super) static TEST_LEGACY_MUL: std::cell::Cell<Option<LegacyMul>> = const { std::cell::Cell::new(None) };
+}
+
 /// `VICTORY_WAVE_OWN_BITS=0`: a wave OR where not every lane runs is refused as before
 /// ([`super::own_bits`]).
 fn own_bits_on() -> bool {
@@ -2925,6 +2981,8 @@ impl<'a> Lower<'a> {
             half_views,
             #[cfg(test)]
             nonuniform_handles: self.s.nonuniform_handles,
+            #[cfg(test)]
+            zero_tests: self.s.zero_tests,
             #[cfg(test)]
             wave_ops: self.s.flags & flags::WAVE_OPS != 0,
             dxil: self.s.finish(),
@@ -4584,6 +4642,10 @@ impl<'a> Lower<'a> {
     /// `0 × anything = 0`, as in D3D9.
     fn legacy_mul(&mut self, a: V, b: V) -> V {
         let c = self.cur;
+        let form = legacy_mul_form();
+        if form == LegacyMul::Plain {
+            return self.s.m.bin(c, Bin::Mul, a, b);
+        }
         if host_rdna() & super::rdna::LEGACY != 0 {
             let m = self.s.m.bin(c, Bin::Mul, a, b);
             let zero = self.s.m.f32(0);
@@ -4595,15 +4657,45 @@ impl<'a> Lower<'a> {
             if a == b || fa && fb || not_zero(self, a) || not_zero(self, b) {
                 return m;
             }
+            if form == LegacyMul::Data {
+                // Tests the clean-up may drop (`opt::Module::legacy_product`).
+                self.s.m.finite_reads = form == LegacyMul::Data;
+                let test = |l: &mut Self, x: V| l.s.m.cmp(c, pred::OEQ, x, zero);
+                let z = match (fa, fb) {
+                    (true, _) => test(self, a),
+                    (_, true) => test(self, b),
+                    _ => {
+                        let (az, bz) = (test(self, a), test(self, b));
+                        self.s.m.bin(c, Bin::Or, az, bz)
+                    }
+                };
+                self.s.zero_tests += 1;
+                let r = self.s.m.select(c, z, zero, m);
+                if let V::Inst(i) = r {
+                    self.s.m.legacy.insert(i);
+                }
+                return r;
+            }
             let asked = match (fa, fb) {
                 (true, _) => a,
                 (_, true) => b,
+                _ if form == LegacyMul::Or => {
+                    // Each factor's test is its own (shared by the products
+                    // it is in), the two joined in the lanes' mask.
+                    let zero = self.s.m.f32(0);
+                    let az = self.s.m.cmp(c, pred::OEQ, a, zero);
+                    let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
+                    let z = self.s.m.bin(c, Bin::Or, az, bz);
+                    self.s.zero_tests += 1;
+                    return self.s.m.select(c, z, zero, m);
+                }
                 _ => {
                     let (a, b) = (self.unary(6, a), self.unary(6, b));
                     self.binary(36, a, b)
                 }
             };
             let z = self.s.m.cmp(c, pred::OEQ, asked, zero);
+            self.s.zero_tests += 1;
             return self.s.m.select(c, z, zero, m);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
@@ -4611,6 +4703,7 @@ impl<'a> Lower<'a> {
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
+        self.s.zero_tests += 1;
         self.s.m.select(c, z, zero, m)
     }
 

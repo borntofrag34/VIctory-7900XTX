@@ -102,6 +102,12 @@ fn build_valu_cs(body: &[u32]) -> HostShader {
     build_cs(body, 1, 0)
 }
 
+thread_local! {
+    /// The legacy products that test a factor on zero in the program
+    /// [`build_cs`] made last on this thread.
+    static ZERO_TESTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// [`build_valu_cs`] with `threads` threads in x (thread index in `v0`
 /// on entry, before `body`) and `lds_bytes` of LDS (a multiple of 512).
 fn build_cs(body: &[u32], threads: u32, lds_bytes: u32) -> HostShader {
@@ -175,6 +181,7 @@ fn build_cs(body: &[u32], threads: u32, lds_bytes: u32) -> HostShader {
         mesh_stride: 0,
     })
     .expect("lower");
+    ZERO_TESTS.set(lowered.zero_tests);
 
     let shader = HostShader {
         stage: HwStage::Cs,
@@ -2418,6 +2425,64 @@ fn a_legacy_multiply_add_is_fused() {
             "{x} * {y} + {z}: {got}, not {wants:?}"
         );
     });
+}
+
+/// The legacy products of a program and the zero tests each form of
+/// `VICTORY_LEGACY_MUL` keeps: two factors the program is given (`v1 × v2`),
+/// and a reciprocal it computes times one it is given (`(1 / v1) × v2`).
+/// `data` takes what is given to be finite, so the clean-up drops the first
+/// product's tests, and keeps the reciprocal's product tested: 0 times the
+/// infinity `1 / 0` is still 0 there, as on the console (on the card below).
+/// (After ReTerryDavis/ReVIctory 48186c67's test of the same name.)
+#[test]
+fn legacy_products_test_the_factors_each_form_asks() {
+    use lower::LegacyMul;
+    // v5 = 1 / v1; v6 = v5 × v2; v7 = v1 × v2; v0 = v6 + v7.
+    let body = [
+        vec![vop1(0x02a, 5, vgpr(1))],
+        vop3(0x107, 6, vgpr(5), vgpr(2), 0).to_vec(),
+        vop3(0x107, 7, vgpr(1), vgpr(2), 0).to_vec(),
+        vec![vop2(0x03, 0, vgpr(6), 7)],
+    ]
+    .concat();
+    let build = |form: LegacyMul, rdna: u32| {
+        super::bitcode::opt::LEGACY_DROPPED.set(0);
+        lower::TEST_RDNA.set(Some(rdna));
+        lower::TEST_LEGACY_MUL.set(Some(form));
+        let shader = build_valu_cs(&body);
+        lower::TEST_RDNA.set(None);
+        lower::TEST_LEGACY_MUL.set(None);
+        (shader, ZERO_TESTS.get(), super::bitcode::opt::LEGACY_DROPPED.get())
+    };
+    // (zero tests made, then dropped by the clean-up once every join is known)
+    for (form, rdna, tests, dropped) in [
+        (LegacyMul::Exact, 0, 2, 0),
+        (LegacyMul::Exact, super::rdna::ALL, 2, 0),
+        (LegacyMul::Or, super::rdna::ALL, 2, 0),
+        (LegacyMul::Data, super::rdna::ALL, 2, 1),
+        (LegacyMul::Plain, super::rdna::ALL, 0, 0),
+    ] {
+        let (_, made, gone) = build(form, rdna);
+        assert_eq!((made, gone), (tests, dropped), "{form:?}, rdna {rdna}: zero tests made, dropped");
+    }
+    // On the card: where v1 is 0 the reciprocal's infinity times v2 = 0 is 0.
+    let rdna = if rdna_card() { super::rdna::ALL } else { 0 };
+    let cases: Vec<[u32; 4]> = [(0.0f32, 0.0f32), (0.0, 2.0), (2.0, 0.0), (4.0, 3.0), (-0.0, 0.0), (0.5, -1.0)]
+        .iter()
+        .map(|&(a, b)| [a.to_bits(), b.to_bits(), 0, 0])
+        .collect();
+    let legacy = |x: f32, y: f32| if x == 0.0 || y == 0.0 { 0.0 } else { x * y };
+    for form in [LegacyMul::Exact, LegacyMul::Or, LegacyMul::Data] {
+        let (shader, ..) = build(form, rdna);
+        run_cases_on(&shader, &cases, &[("hardware", false)], |_, _, case, got| {
+            let (a, b) = (f32::from_bits(case[0]), f32::from_bits(case[1]));
+            let want = legacy(1.0 / a, b) + legacy(a, b);
+            let got = f32::from_bits(got);
+            // (The card's reciprocal may differ in its last bits.)
+            let near = got == want || (got - want).abs() <= want.abs() * 1e-6;
+            assert!(near, "{form:?}: (1 / {a}) * {b} + {a} * {b}: {got}, not {want}");
+        });
+    }
 }
 
 /// A program that moves a typed buffer's 16-bit channels
