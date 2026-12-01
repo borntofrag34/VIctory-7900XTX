@@ -2530,6 +2530,30 @@ what loaded it was not seen), the base run that came last: the gain is not claim
 cost shown. Boat (run
 500): the close-up clean (beard, shirt, cap), the trees there. Merged.
 
+**Pull request 83, the console's contract** (seven fixes: layout values, sampler modes 7
+and 8, sampler heap type 4, subobjects 25-29, masked 32-bit waits `VICTORY_WAIT_MASK`,
+SuspendX/ResumeX `VICTORY_QUEUE_SUSPEND`, GameInput's 22nd slot). Town run 501, boat run
+502, against 496-500: `a list waits for a memory value under a mask` 0, `the title
+suspends a queue` 0, `pipeline subobject of unknown size` 0 before and after; the
+warnings the same kinds and counts (270-272). The other four have no line of their own,
+and nothing was logged as refused for them before. Town +0.40 ± 0.64 ms at the same draws
+against 497/498; the boat close-up clean. The mechanism is not seen acting: closed, not
+merged (suspend and resume, as at a sleep of the machine, were not tried).
+
+**Pull request 84, depth planes drawn before their use** (`64d8460b`, `VICTORY_PLANE_NOW`,
+on; `=0` at the list's close as before; A/B-able). It acts: town runs 503 and 504
+(`VICTORY_AB=10`, both orders) drew 5,105 and 5,136 planes at once before a use, about one a
+frame while it was on; at the boat (505-508 by turns) `times used before the pass` is
+7,747/7,791 with `=0` and 0 with it on, `drawn at once` 0 and 7,735/7,781. Cost in town at
+the same draws: +0.12 ± 0.40 ms and -0.08 ± 0.38 ms (residual sd 0.7); boat 31.3 ms on both
+sides. Pictures: the boat series by turns (2 a side, frames 8192, 8500, 8700: close-up, the
+toast, the drive) and the town frames taken in phases with it on (503 frame 8192, 504
+frame 4096) show no draw in the wrong place or size after the pass, which the restore of
+the title's state (`State::replay`) could have caused; the close-up clean in all four. The
+fix's own effect, lighting classes no longer a frame behind where pixels change, was not
+told apart at this size. Merged under the rule for neutral changes: it acts, no cost, the
+picture clean, `=0` kept.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
