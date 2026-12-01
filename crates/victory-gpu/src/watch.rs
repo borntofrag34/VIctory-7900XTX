@@ -4177,7 +4177,12 @@ fn is_view(start: usize, end: usize) -> bool {
         }
         // (Under Wine, pages shown as memory of their own are private memory
         // to the guards too, never read-only by our hand: `inplace::HOMES`.)
-        if info.Type == MEM_MAPPED || (info.State == MEM_COMMIT && in_view_space(at) && !crate::inplace::at_home(at, 1)) {
+        // Memory the card driver shows (`VICTORY_UM=1`) is a view of its pool,
+        // whatever Windows says (lobomfz/VIctory-xmem).
+        if crate::um::holds(at, 1)
+            || info.Type == MEM_MAPPED
+            || (info.State == MEM_COMMIT && in_view_space(at) && !crate::inplace::at_home(at, 1))
+        {
             return true;
         }
         // Committed memory that is no view (the title's heaps, ours), or
@@ -4278,6 +4283,12 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
     }
     // Ahead of the protection.
     PROTECTED.set(block);
+    // A page the driver shows lazily (`VICTORY_UM=1`): its first touch
+    // faults to us; guarded with no protection set (lobomfz/VIctory-xmem).
+    if crate::um::lazy::pending(block * BLOCK) {
+        g.protected.insert(block);
+        return true;
+    }
     if left_alone_block(block) {
         PROTECTED.clear(block);
         return false;
@@ -4335,6 +4346,31 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
                 );
             });
             return false;
+        }
+        // `VICTORY_UM=1`: a page the driver shows lazily is not mapped for
+        // the CPU yet; its first touch faults to us anyway (`on_write`), so
+        // it counts as guarded with no protection set (from
+        // lobomfz/VIctory-xmem's watch.rs). The rest, run by run, as below.
+        if crate::um::lazy::touches(from * BLOCK, (to - from) * BLOCK) {
+            let mut all = true;
+            let mut block = from;
+            while block < to {
+                if crate::um::lazy::pending(block * BLOCK) {
+                    block += 1;
+                    continue;
+                }
+                let end = (block..to).find(|&b| crate::um::lazy::pending(b * BLOCK)).unwrap_or(to);
+                let mut old = 0;
+                // SAFETY: title view memory; only its protection changes.
+                let done = unsafe { VirtualProtect((block * BLOCK) as *const _, (end - block) * BLOCK, PAGE_READONLY, &mut old) } != 0;
+                if done && !matches!(old, PAGE_READWRITE | PAGE_READONLY) {
+                    // SAFETY: as above.
+                    unsafe { VirtualProtect((block * BLOCK) as *const _, (end - block) * BLOCK, old, &mut old) };
+                }
+                all &= done && matches!(old, PAGE_READWRITE | PAGE_READONLY);
+                block = end;
+            }
+            return all;
         }
         let mut old = 0;
         #[cfg(feature = "diagnostics")]
@@ -4480,6 +4516,11 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         PUBLISHED.clear(block);
     }
     let unguard_one = |block: usize| {
+        // A page the driver shows lazily had no protection set.
+        if crate::um::lazy::pending(block * BLOCK) {
+            PROTECTED.clear(block);
+            return;
+        }
         let mut old = 0;
         // SAFETY: a block we made read-only.
         unsafe {
@@ -4504,6 +4545,9 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         }
         if to - from == 1 {
             unguard_one(from);
+        } else if crate::um::lazy::touches(from * BLOCK, (to - from) * BLOCK) {
+            // Pages the driver shows lazily among them (`VICTORY_UM=1`).
+            (from..to).for_each(unguard_one);
         } else {
             let mut old = 0;
             // SAFETY: contiguous blocks we made read-only.
@@ -4608,6 +4652,13 @@ pub struct KernelWrite(usize, usize);
 /// write fail (the kernel does not fault into our handler): a read cut
 /// short, which the title takes for what the file holds.
 pub fn kernel_writing(at: usize, len: usize) -> KernelWrite {
+    // `VICTORY_UM=1`: the kernel does not fault into our handler, so pages
+    // the driver shows lazily are mapped for it first (lobomfz/VIctory-xmem).
+    if crate::um::lazy::touches(at, len) {
+        let mut made = 0;
+        crate::um::lazy::each_pending(at, len, |page| made += u64::from(crate::um::lazy::materialize(page)));
+        crate::um::lazy::for_kernel(made);
+    }
     let end = at.saturating_add(len);
     let (first, last) = (at / BLOCK, end.div_ceil(BLOCK));
     if len != 0 {
@@ -4981,7 +5032,7 @@ fn readable_view(at: usize) -> bool {
     let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of_val(&info)) };
     n != 0
         && info.State == MEM_COMMIT
-        && (info.Type == MEM_MAPPED || in_view_space(at))
+        && (info.Type == MEM_MAPPED || in_view_space(at) || crate::um::holds(at, 1))
         && matches!(info.Protect, PAGE_READONLY | PAGE_READWRITE)
 }
 
