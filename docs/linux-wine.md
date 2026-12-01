@@ -2512,7 +2512,7 @@ gamescope 3.17) opened some 430 zenity windows within 30 s, then gamescope abort
 ("IWaitable hung up") and took the GNOME session with it. The kernel logged no card
 fault. Not needed: the title puts out 4K itself.
 
-### ReVIctory's pull requests in the game (issue #90, runs 496-, 2026-12-01)
+### ReVIctory's pull requests in the game (issue #90, runs 496-516, 2026-12-01)
 
 Five ports from ReTerryDavis/ReVIctory (Windows, RX 9070 XT), measured one after the other,
 each on top of what was kept before it. Town runs: Gapfels' save, `town-keys.txt`, 300 s read
@@ -2563,6 +2563,20 @@ and 38.1 on, 35.3 and 35.2 off; joined 17.9/20.4 against 18.1/18.0; the submitti
 (residual sd 1.85), the card 96 % busy. The stub counts nothing of its own, so it is not
 seen acting: closed (ReVIctory's 29.0 against 27.8 fps was on Windows; the boat mission,
 where the submitting thread sets more of the pace, was not tried).
+
+**Pull request 89, `VICTORY_LEGACY_MUL=data`** (`48186c67`, off by default, its own set in
+the shader cache). Unit tests under Wine: 1,184 pass, the 9 of the branch fail, its own
+passes. `victory.exe shaders shaders.rpf` in a fresh cache: the branch 25,694 translated and
+195 refused; with the pull request unset the same, and 0 of the 25,694 translated again over
+the branch's came out different, so `TRANSLATOR_VERSION` needs no bump; with `data` 195
+refused too (the play warm: 25,790 translated, 195 refused). Town by turns (unset 513/516,
+`data` 514/515, caches warm): 25.0 and 25.7 ms against 27.8 and 26.7; `data` at the same
+draws +1.13 ± 0.40 ms, by pair +0.17 ± 0.62 and +1.84 ± 0.54. No gain shown: our fused
+multiply-add (pull request 74) had already taken most legacy products away. Closed; the
+boat pictures (its risk, black or flashing pixels) were not looked at.
+
+What stays from the five: 85 and 84. Not tried: the boat mission for 88's submitting thread,
+a suspend and resume for 83's queue change.
 
 ## Tools
 
