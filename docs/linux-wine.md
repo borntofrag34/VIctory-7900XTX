@@ -2589,11 +2589,12 @@ the 3.7 GB one (`kind 0x2000`: views, not openable), 34 MB from the 2.2 GB priva
 
 What was weighed:
 
-- **`OpenExistingHeapFromAddress1` on the title's private memory** (taken, below): the
+- **`OpenExistingHeapFromAddress1` on the title's private memory** (tried, below): the
   windows over it are no copy any more. Gain: their GTT copies (up to ~5.7 GB of the 8.4
   GB shared with the card, by the share the census gives) and their refreshes and write
-  watch askings. Cost: nothing the card reads moves (level 1); the kernel validates
-  userptr memory at each submission (measured by the unit test below). Risk: what the
+  watch askings. Cost: nothing the card reads moves (level 1), but amdgpu checks every
+  userptr page at every submission: ~0.9 ms a submission per GiB opened (measured
+  below), which rules out more than a few hundred MB. Risk: what the
   card reads is what the title's CPU has there at the time the card reads it, where a
   copy was taken when the submission was prepared: with `VICTORY_LATE_WAIT=1` (on) the
   title may write a window a submission in the air still reads. The console shares its
@@ -2612,49 +2613,75 @@ What was weighed:
   textures (11 GB with their blocks) are where the card's memory goes, and they are
   copies the card needs in its tiled layout: nothing to read in place.
 
+#### What the card says: a userptr costs every submission (unit test, 2026-12-01)
+
+`card_title_memory_opened_where_it_is_reads_writes_and_costs` (`inplace.rs`, on the RX
+7900 GRE under Proton Experimental's Wine, vkd3d-proton 3.2, Mesa 26.3 RADV, in the
+tests' prefix; `VICTORY_TEST_CARD_INPLACE=1`):
+
+| Opened as heaps (private, write-watched memory) | A submission (one 64 KiB copy, median of 40) |
+|---|---|
+| nothing | 0.037 ms |
+| 256 MiB (opened in 7.5 ms) | 0.255 ms (+0.22) |
+| 1 GiB (768 MiB more in 249 ms) | 1.023 ms (+0.99) |
+| 2 GiB (1 GiB more in 282 ms) | 1.889 ms (+1.85) |
+| 2 GiB, a submission naming none of it | 1.866 ms (+1.83) |
+
+- The card reads the memory's bytes and the CPU's later writes with no call in between,
+  and its writes land at the title's address (`Some(true)` on every heap).
+- **Every submission pays for every userptr page the process has, named or not**:
+  about 0.9 ms per GiB (amdgpu checks userptr pages are still there before each
+  submission). At some 18 submissions a frame in town, the 5.7 GB of title memory under
+  the windows would cost tens of ms a frame. xmem's driver avoids it: its pages are
+  ordinary buffer objects, not userptrs.
+- After the card wrote 256 bytes in a heap of three 64 KiB pages, the write watch said
+  all 48 of their 4 KiB pages were written (the CPU wrote one): the kernel's checks
+  touch the pages. Anything that asks the write watch about such memory finds all of it
+  written.
+- `ResetWriteWatch` of 256 MiB all written: 0.4 ms with a heap on it and without.
+- A heap on a view of a section: the card reads zeros (`Some(false)`), as found for
+  renderer patch 1.
+
+So without a patched driver the windows cannot be read in place at the scale of xmem:
+only a few hundred MB pay for themselves, if any. The switch below is kept for that test
+and off by default.
+
 #### `VICTORY_INPLACE_WINE` (off by default)
 
 `crates/victory-gpu/src/inplace/wine.rs`. Under Wine only. `1`: a window that finds no
 room in the card's memory the CPU maps, and so would be a copy in GTT, is placed in a heap
-opened on the title's private memory where the title has it; `2`: every window that can
-be, before the card's memory is tried. One heap per private run of a title allocation
-(stage 1 of `VICTORY_INPLACE`, written for Windows, opens one per window: some two
-thousand userptrs in town), the first one read back by the card (`heap_shows`): zeros,
-and the switch turns off for the run. View memory and port 1's pages at home are turned
-down. A title `VirtualFree` there lets the heaps go first. Log line every 10 s:
-"VICTORY_INPLACE_WINE: N stretches ... opened as heaps (MB); windows in place now ...".
-With it off nothing is called (the A/B guard `level() != 1`).
+opened on the title's private memory where it lies; `2`: every window that can be, before
+the card's memory is tried. A heap per 4 MiB cell of a private run (the windows' grid),
+no more than `VICTORY_INPLACE_WINE_MB` (256) open at once: past it windows are copied as
+before. The first heap is read back by the card (`heap_shows`): zeros, and the switch is
+off for the run. View memory and port 1's pages at home are turned down. A title
+`VirtualFree` there lets the heaps go first. Log line every 10 s: "VICTORY_INPLACE_WINE:
+N stretches ... open as heaps (MB); windows in place now ...". Off, nothing is called past
+a `OnceLock`.
 
-The unit test `card_title_memory_opened_where_it_is_reads_writes_and_costs`
-(`inplace.rs`, on the card under Wine, `VICTORY_TEST_CARD_INPLACE=1`): the card reads
-the memory's bytes and the CPU's later writes, its writes land at the title's address,
-the write watch still sees the CPU's writes there, a view's heap is told by what the
-card reads; it prints a submission's time with 0 to 2 GiB opened and
-`ResetWriteWatch`'s time with and without a heap on the pages.
+**Measurement, not done** (no game run in this session). It is worth one series only if
+step 1 finds windows of private memory read by the card the most; the expected outcome is
+at best ~250 MB less of the PC's memory and a frame a little longer. With `play-lab.sh`,
+the diagnostics build of this branch, Gapfels' save (`gapfels-data.sh`) and the
+`town-keys.txt` walk as in runs 458/471, runs by turns, each 330 s, `measure.py <name>
+--seconds 330 --from 140`:
 
-**Measurement, not done** (no game run in this session). With `play-lab.sh`, the
-diagnostics build of this branch, the same save and walk as runs 458/471 (town:
-`~/Games/victory-data-<run>` from `gapfels-data.sh`; boat: our own save), runs by turns,
-each 330 s, `measure.py <name> --seconds 330 --from 140`:
-
-1. Census first (one run, town): `VICTORY_INPLACE_PROBE=1`, read "census, windows outside
-   buffers" at 30 and 150 s: how many MB of the windows are "private, committed whole".
-   Below 1 GB the switch cannot gain much; stop there.
-2. Town, 4 runs: base, `VICTORY_INPLACE_WINE=1`, base, `=1`. Then 2 runs with `=2`. Read
-   from each log at 230 s: "VICTORY_INPLACE_WINE:" (stretches, MB, windows in place, off
-   for the run must be false, `card_reads_it=Some(true)` on the first heap); "memory: ...
-   private ... host copies of title memory" (copies MB down by about the windows in
-   place); "video memory as the system counts it" (the PC's shared with the card in use:
-   down; the card's own: flat at 1, down at 2); MangoHud's RAM and the process RSS;
-   frame-stats from 140 s and the "preparing per frame" line (write watch askings,
-   refreshes). Criteria: RAM (system) and GTT down by 1 GB or more, the card's memory
-   not up, frame time within ±0.3 ms of base's (two runs a side, by turns), no "no
-   buffer placed", no device lost, nothing in `dmesg` (amdgpu userptr errors: "failed
-   to get user pages").
-3. Boat, picture: 6 runs a side by turns (base, `=1`), `VICTORY_CAPTURE_WORLD=1`, the
-   close-up at 228 s as in issue #77; also watch the interface and moving geometry for
-   tearing or stale frames (the risk above). Compare rates of wrong decorations, not one
-   run.
+1. Census (one run, town): `VICTORY_INPLACE_PROBE=1`; read "census, windows outside
+   buffers" at 30 and 150 s: MB "private, committed whole".
+2. Town, 4 runs: base, `VICTORY_INPLACE_WINE=1`, base, `=1` (and `VICTORY_INPLACE_WINE_MB`
+   at 128 and 512 if the first pair is not worse). Read at 230 s: the
+   "VICTORY_INPLACE_WINE:" line (`off for the run: false`, the first heap's
+   `card_reads_it=Some(true)`), "memory: ... host copies of title memory" (down by the
+   windows in place), "video memory as the system counts it" (the PC's shared with the
+   card: down; the card's own: flat), MangoHud's RAM, frame-stats from 140 s, the
+   "preparing per frame" line (write watch askings: up if the kernel's checks mark the
+   pages written). Criteria: system RAM and GTT down, the card's memory not up, frame
+   time within ±0.3 ms of base's (two runs a side by turns), no "no buffer placed", no
+   device lost, nothing in `dmesg`.
+3. Boat, picture, only if 2 passes: 6 runs a side by turns (base, `=1`),
+   `VICTORY_CAPTURE_WORLD=1`, the close-up at 228 s as in issue #77; also the interface
+   and moving geometry (with `VICTORY_LATE_WAIT=1` the card reads a window as the title
+   has it when the card reads, not as it was when the submission was prepared).
 
 ## Tools
 

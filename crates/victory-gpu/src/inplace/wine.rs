@@ -49,10 +49,28 @@ use windows_sys::Win32::System::Memory as mem;
 
 use super::{K64, Placed};
 
-/// The most bytes of one heap: the title's private blocks reach 2.2 GB
-/// (run 471); a block larger than this is opened from the window's 64 KiB
-/// page on, this much at most.
-const MOST: u64 = 4 << 30;
+/// A heap is opened on the 4 MiB cell of the title's private run that holds
+/// the window (windows are cut on that grid), not on the whole run: amdgpu
+/// looks at every userptr page at every submission, whether the submission
+/// names it or not (the unit test on the card, RX 7900 GRE: +0.22 ms a
+/// submission with 256 MiB opened, +0.99 with 1 GiB, +1.85 with 2 GiB), so
+/// only what windows ask for is opened.
+const CELL: u64 = 4 << 20;
+
+/// The most bytes opened at once (`VICTORY_INPLACE_WINE_MB`, 256 by
+/// default): at about 0.9 ms a submission per GiB and some 18 submissions a
+/// frame in town, more than a few hundred MB costs the frame more than the
+/// copies did. Past it, windows are copied as before.
+fn most() -> u64 {
+    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        std::env::var("VICTORY_INPLACE_WINE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(256)
+            << 20
+    })
+}
 
 /// `VICTORY_INPLACE_WINE` (under Wine only; unset or 0: off, nothing
 /// changes):
@@ -121,8 +139,8 @@ static REGIONS: Mutex<Vec<Region>> = Mutex::new(Vec::new());
 /// Regions opened, their bytes; windows placed, their bytes; turned down:
 /// view memory or pages at home, not private memory committed whole,
 /// refused by the host, no buffer placed; regions let go because the title
-/// freed their memory.
-static STATS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+/// freed their memory; over `VICTORY_INPLACE_WINE_MB`.
+static STATS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 /// The window `[start, start + len)` in place, or `None` for a copy as
 /// before.
@@ -178,24 +196,19 @@ pub(crate) fn place_for(start: u64, len: u64) -> Option<Placed> {
     })
 }
 
-/// Opens the private run of the title's allocation around `[at, end)` as a
-/// heap: from the allocation's first committed read-write page the window's
-/// page shares a run with, to the run's end, [`MOST`] at most. `Err` with
-/// the statistic to count.
+/// Opens the 4 MiB cells ([`CELL`]) of the private run around `[at, end)`
+/// that hold it, kept inside the run, as a heap. `Err` with the statistic to
+/// count.
 fn open_region(device: &ID3D12Device, at: u64, end: u64) -> Result<Region, usize> {
-    let (first, last) = private_run(at as usize).ok_or(5usize)?;
-    let (first, last) = (first as u64, last as u64);
-    if end > last {
+    let (run_first, run_last) = private_run(at as usize).ok_or(5usize)?;
+    let (run_first, run_last) = (run_first as u64, run_last as u64);
+    if end > run_last {
         return Err(5);
     }
-    let (first, last) = if last - first > MOST {
-        let from = at.max(first);
-        (from, (from + MOST).min(last))
-    } else {
-        (first, last)
-    };
-    if end > last {
-        return Err(5);
+    let first = (at & !(CELL - 1)).max(run_first);
+    let last = end.next_multiple_of(CELL).min(run_last);
+    if STATS[1].load(Ordering::Relaxed) + (last - first) > most() {
+        return Err(9);
     }
     let took = std::time::Instant::now();
     let heap = super::open(device, super::From::Part(first as usize, (last - first) as usize)).map_err(|e| {
@@ -279,17 +292,24 @@ pub(crate) fn forget(at: usize, len: usize) {
         return;
     }
     let mut regions = REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let before = regions.len();
-    regions.retain(|r| r.end <= at || r.start >= end);
-    STATS[8].fetch_add((before - regions.len()) as u64, Ordering::Relaxed);
+    regions.retain(|r| {
+        let keep = r.end <= at || r.start >= end;
+        if !keep {
+            STATS[0].fetch_sub(1, Ordering::Relaxed);
+            STATS[1].fetch_sub(r.end - r.start, Ordering::Relaxed);
+            STATS[8].fetch_add(1, Ordering::Relaxed);
+        }
+        keep
+    });
 }
 
 /// The line of what is in place, every ten seconds while on.
 pub(crate) fn say() {
     static LAST: AtomicU64 = AtomicU64::new(0);
-    if STATS[0].load(Ordering::Relaxed)
+    if STATS[2].load(Ordering::Relaxed)
         + STATS[4].load(Ordering::Relaxed)
         + STATS[5].load(Ordering::Relaxed)
+        + STATS[9].load(Ordering::Relaxed)
         == 0
     {
         return;
@@ -305,8 +325,8 @@ pub(crate) fn say() {
     }
     let s: Vec<u64> = STATS.iter().map(|s| s.load(Ordering::Relaxed)).collect();
     tracing::info!(
-        "VICTORY_INPLACE_WINE: {} stretches of the title's private memory opened as heaps ({} MB); windows in place now {} ({} MB, no host copy), {} placed since the start ({} MB); \
-         since the start turned down: {} view memory or pages at home, {} not private memory committed whole, {} refused by the host, {} no buffer; \
+        "VICTORY_INPLACE_WINE: {} stretches of the title's private memory open as heaps ({} MB); windows in place now {} ({} MB, no host copy), {} placed since the start ({} MB); \
+         since the start turned down: {} view memory or pages at home, {} not private memory committed whole, {} refused by the host, {} no buffer, {} over VICTORY_INPLACE_WINE_MB; \
          {} stretches let go (the title freed them); level {}, off for the run: {}",
         s[0],
         s[1] >> 20,
@@ -318,6 +338,7 @@ pub(crate) fn say() {
         s[5],
         s[6],
         s[7],
+        s[9],
         s[8],
         level(),
         OFF.load(Ordering::Relaxed)
