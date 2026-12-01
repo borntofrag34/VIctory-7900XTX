@@ -2146,6 +2146,12 @@ Not merged: within this walk, by day, it costs ~1 ms and changes nothing seen. L
 as a lead. Their gap pulses the exposure at night, which this walk does not reach. Whether it
 bears on the faces of #56 or the trees of #41 is not known.
 
+The pull request's second version (e5a307e2: only the texture views picked by index, the draws' own tables skipped),
+runs 453-456 (2026-12-01, `VICTORY_AB=10,VICTORY_HEAP_SYNC_MARKS`, both orders): port 2 tells ~79,000 slots a frame in
+town with it. Town +1.18 ± 0.57 and +1.24 ± 0.49 ms on the frame, the submitting thread +1.45 and +1.29 ms; the boat
++1.1 ± 2.2 and -2.6 ± 1.6 ms (noise). So it costs about what the first version did here, and its gap (the deck of
+Jason's house at night, idle cameras) is a place no save of ours reaches. Still not merged, the PR left open.
+
 Kept from this work (diagnostics builds only): the pop watch counts per `VICTORY_AB` phase,
 whichever switches it changes, and only over three frames of one phase (it was
 `KEEP_SHOWN`/`UPLOAD_AHEAD` only); `VICTORY_AB_FIRST=<n>` numbers the phases from n (1 with one
