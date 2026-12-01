@@ -4637,6 +4637,64 @@ impl<'a> Lower<'a> {
         self.as_float(fixed)
     }
 
+    /// Flushes f32 subnormals to signed zero, keeping all other values and
+    /// the sign of zero.
+    fn ftz(&mut self, x: V) -> V {
+        if self.s.m.float_k(x).is_some_and(|k| !k.is_subnormal()) {
+            return x;
+        }
+        let c = self.cur;
+        let bits = self.as_int(x);
+        let exp_mask = self.s.m.i32(0x7F80_0000);
+        let sign_mask = self.s.m.i32(0x8000_0000);
+        let zero = self.s.m.i32(0);
+        let exp = self.s.m.bin(c, Bin::And, bits, exp_mask);
+        let sub = self.s.m.cmp(c, pred::EQ, exp, zero);
+        let signed_zero = self.s.m.bin(c, Bin::And, bits, sign_mask);
+        let flushed = self.s.m.select(c, sub, signed_zero, bits);
+        self.as_float(flushed)
+    }
+
+    /// A legacy multiply-add as RDNA 2 runs it: fused (`v_fma_legacy_f32`),
+    /// its sources flushed, with the legacy rule that a zero factor makes the
+    /// product `+0` where an infinite or NaN factor would have made it a NaN
+    /// (fxceless `f6a09d3`, by way of fsrajner/VIctory-7900XTX `c36478c3`,
+    /// which measured it on an RX 7900 XTX under Wine: characters' lips open
+    /// and close instead of standing pursed).
+    fn legacy_fused(&mut self, a: V, b: V, acc: V) -> V {
+        let c = self.cur;
+        let (a, b, acc) = (self.ftz(a), self.ftz(b), self.ftz(acc));
+        let fused = self.fmad(a, b, acc);
+        let zero = self.s.m.f32(0);
+        let z = if a == b {
+            self.s.m.cmp(c, pred::OEQ, a, zero)
+        } else if host_rdna() & super::rdna::LEGACY != 0 {
+            let (a, b) = (self.unary(6, a), self.unary(6, b));
+            let least = self.binary(36, a, b);
+            self.s.m.cmp(c, pred::OEQ, least, zero)
+        } else {
+            let az = self.s.m.cmp(c, pred::OEQ, a, zero);
+            let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
+            self.s.m.bin(c, Bin::Or, az, bz)
+        };
+        // `+0 + acc`, spelled out: `+0` for an addend of either zero (see
+        // `legacy_sum`), the addend itself otherwise.
+        let acc_zero = self.s.m.cmp(c, pred::OEQ, acc, zero);
+        let addend = self.s.m.select(c, acc_zero, zero, acc);
+        self.s.m.select(c, z, addend, fused)
+    }
+
+    /// A legacy multiply-add: see [`Self::legacy_fused`];
+    /// `VICTORY_LEGACY_FUSED=0`: a legacy multiply and an add, as before.
+    fn legacy_mad(&mut self, a: V, b: V, acc: V) -> V {
+        if super::legacy_fused() {
+            self.legacy_fused(a, b, acc)
+        } else {
+            let m = self.legacy_mul(a, b);
+            self.legacy_sum(m, acc)
+        }
+    }
+
     // ---- lane booleans ----
 
     fn boolean(&mut self, b: Bool, at: usize) -> Result<V, Why> {
@@ -9147,18 +9205,14 @@ impl<'a> Lower<'a> {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
                     }
-                    _ => {
-                        let m = self.legacy_mul(a, bb);
-                        self.legacy_sum(m, acc)
-                    }
+                    _ => self.legacy_mad(a, bb, acc),
                 };
                 float(self, r)
             }
             "v_mad_f32" | "v_madak_f32" | "v_madmk_f32" | "v_mad_legacy_f32" => {
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
                 let r = if name == "v_mad_legacy_f32" {
-                    let m = self.legacy_mul(a, bb);
-                    self.legacy_sum(m, cc)
+                    self.legacy_mad(a, bb, cc)
                 } else {
                     let m = self.s.m.bin(c, Bin::Mul, a, bb);
                     self.s.m.bin(c, Bin::Add, m, cc)

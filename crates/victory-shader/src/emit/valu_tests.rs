@@ -2384,6 +2384,42 @@ fn rdna_forms_give_what_the_spelled_out_ones_give() {
     }
 }
 
+/// A legacy multiply-add is a multiply-add of flushed sources (fused, where the
+/// translation to SPIR-V keeps DXIL's `FMad` as one), and a zero factor makes
+/// the product `+0` whatever the other one is.
+#[test]
+fn a_legacy_multiply_add_is_fused() {
+    if !super::legacy_fused() {
+        return;
+    }
+    let shader = build_valu_cs(&vop3(0x140, 0, vgpr(1), vgpr(2), vgpr(3)));
+    let numbers = [
+        0.0f32, -0.0, 1.0, -1.0, 0.3, 1.000_000_1, -2.5e-7, 3e38, 1.0e-40, f32::INFINITY, f32::NEG_INFINITY, f32::NAN,
+    ];
+    let mut cases = Vec::new();
+    for x in numbers {
+        for y in numbers {
+            for z in numbers {
+                cases.push([x.to_bits(), y.to_bits(), z.to_bits(), 0]);
+            }
+        }
+    }
+    let ftz = |x: f32| if x.is_subnormal() { 0.0f32.copysign(x) } else { x };
+    run_cases_on(&shader, &cases, &[("hardware", false)], |_, _, case, got| {
+        let [x, y, z] = [case[0], case[1], case[2]].map(|b| ftz(f32::from_bits(b)));
+        let wants = if x == 0.0 || y == 0.0 { [0.0 + z; 2] } else { [x.mul_add(y, z), x * y + z] };
+        let got = f32::from_bits(got);
+        // The sign of a zero sum and the last bit of a denormal result are the
+        // card's own.
+        assert!(
+            wants.iter().any(|&want| {
+                got == want || got.is_nan() && want.is_nan() || want.is_subnormal() && ftz(got) == 0.0
+            }),
+            "{x} * {y} + {z}: {got}, not {wants:?}"
+        );
+    });
+}
+
 /// A program that moves a typed buffer's 16-bit channels
 /// (`buffer_load_format_d16_xyzw` from the table's first view,
 /// `buffer_store_format_d16_xyzw` to its second) names both places for the
