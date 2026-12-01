@@ -117,6 +117,10 @@ pub mod timeline;
 pub mod titlewrite;
 #[cfg(windows)]
 mod upload;
+/// The title's memory as the card driver's own (`VICTORY_UM=1`, issue #86;
+/// from lobomfz/VIctory-xmem).
+#[cfg(windows)]
+pub mod um;
 #[cfg(windows)]
 mod watch;
 #[cfg(windows)]

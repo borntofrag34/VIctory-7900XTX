@@ -963,6 +963,29 @@ impl Rig {
         self.run(|list| unsafe { list.CopyBufferRegion(resource, offset, &up, 0, bytes.len() as u64) })
     }
 
+    /// Milliseconds a submission takes from `ExecuteCommandLists` to its
+    /// fence, for a list that copies `bytes` of `from` to `to`: the median of
+    /// `n`. What the host and the kernel add per submission for the memory
+    /// the process has opened as heaps shows here.
+    #[cfg(test)]
+    pub(crate) fn submit_ms(&mut self, to: &ID3D12Resource, from: &ID3D12Resource, bytes: u64, n: usize) -> windows::core::Result<f64> {
+        let mut times = Vec::with_capacity(n);
+        for _ in 0..n {
+            let started = std::time::Instant::now();
+            // SAFETY: two live buffers of `bytes` bytes or more.
+            self.run(|list| unsafe { list.CopyBufferRegion(to, 0, from, 0, bytes) })?;
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        Ok(times[times.len() / 2])
+    }
+
+    /// A buffer of `size` bytes in the card's own memory, for [`Self::submit_ms`].
+    #[cfg(test)]
+    pub(crate) fn card_buffer(&self, size: u64) -> windows::core::Result<ID3D12Resource> {
+        self.committed(D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_STATE_COMMON)
+    }
+
     /// A compute shader stores, through a root unordered-access view at
     /// `gpu`, the sum of the buffer's first two words in its third.
     fn shade(&mut self, gpu: u64) -> windows::core::Result<()> {
