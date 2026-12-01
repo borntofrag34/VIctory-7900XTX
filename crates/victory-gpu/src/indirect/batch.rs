@@ -11,6 +11,11 @@
 //!
 //! What the records charge the list's budget is as for records clamped
 //! alone, times the executions that read them.
+//!
+//! With [`scan`] (`VICTORY_CLAMP_SCAN=1`) the pass is one group that
+//! charges the budget with a prefix sum ([`SCAN_SOURCE`]): see there.
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -181,6 +186,209 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 }
 "#;
 
+/// Whether a pass is one group that reads the table's count and its job at
+/// once and the budget's words beside them, and says which records fit from
+/// a prefix sum of their costs ([`SCAN_SOURCE`]; `VICTORY_CLAMP_SCAN=1`, or
+/// its phase of `VICTORY_AB`; off by default; ReTerryDavis/ReVIctory
+/// a2da39a3, the scan alone). Only where a record that does not fit takes
+/// the rest (`VICTORY_INDIRECT_REST`, on): the scan charges in lane order,
+/// which is the order of the passes of 64 only then.
+///
+/// The passes of 64 ([`SOURCE`]) wait, one after the other, for the table's
+/// count (upload memory), then for the job, then for the records, then for
+/// an atomic read of the budget and a compare and swap per group. Here the
+/// count and the job are read at once and the budget beside them. The
+/// budget is read and written plainly: every pass of a list waits for the
+/// compute passes before it (`record_with`), so no other pass touches it
+/// meanwhile. Same table, same places, same records and charges (the tests
+/// compare it with the clamp of one execution and with the passes of 64).
+/// Replayed there (their capture-2, 218 passes): 0.66 and 1.06 ms of the
+/// frame on the card; here `VICTORY_ORDER_EPOCHS` already makes fewer.
+pub(crate) fn scan() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_CLAMP_SCAN") {
+        return on && super::rest() == 1;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CLAMP_SCAN").is_some_and(|v| v == "1") && super::rest() == 1)
+}
+
+/// [`SCAN_SOURCE`] with its width.
+pub(crate) fn scan_source() -> String {
+    format!("#define JOBS {JOBS}u\n{SCAN_SOURCE}")
+}
+
+/// The pass of one group ([`scan`]): what it reads and how it bounds a
+/// record are [`SOURCE`]'s; sums saturate at `SAT`, one past the budget, so
+/// two of them still fit 32 bits.
+pub(crate) const SCAN_SOURCE: &str = r#"
+#define RS "SRV(t0), SRV(t1), SRV(t2), SRV(t3), SRV(t4), UAV(u0), UAV(u1)"
+ByteAddressBuffer src0 : register(t0);
+ByteAddressBuffer src1 : register(t1);
+ByteAddressBuffer src2 : register(t2);
+ByteAddressBuffer src3 : register(t3);
+// As in the passes of 64.
+ByteAddressBuffer jobs : register(t4);
+RWByteAddressBuffer dst_args : register(u0);
+RWByteAddressBuffer budget : register(u1);
+static const uint BUDGET = 1u << 27;
+static const uint GROUPS = 1u << 20;
+static const uint SAT = BUDGET + 1u;
+uint load(uint source, uint at) {
+    if (source == 0) return src0.Load(at);
+    if (source == 1) return src1.Load(at);
+    if (source == 2) return src2.Load(at);
+    return src3.Load(at);
+}
+// As the clamp of one execution (`super::SOURCE`) bounds them.
+void bound(uint kind, inout uint record[5], out uint cost, out uint asked) {
+    cost = 0;
+    asked = 0;
+    if (kind <= 1) {
+        if (record[0] >= 1u << 23) {
+            record[0] = 0;
+            record[1] = 0;
+        }
+        record[1] = min(record[1], (1u << 26) / max(record[0], 1u));
+        cost = record[0] * record[1];
+    } else if (kind == 2) {
+        uint3 g = uint3(record[0], record[1], record[2]);
+        g = min(g, uint3(g.x <= WIDEST ? WIDEST : 65535u, 65535u, 65535u));
+        if ((g.y != 0 && g.x > GROUPS / g.y) || (g.z != 0 && g.x * g.y > GROUPS / g.z)) {
+            g = uint3(0, 0, 0);
+        }
+        cost = g.x * g.y * g.z * 64u;
+        record[0] = g.x;
+        record[1] = g.y;
+        record[2] = g.z;
+    } else {
+        if (record[0] > 65535u) {
+            record[0] = 0;
+            record[1] = 0;
+            record[2] = 0;
+        }
+        asked = record[0];
+        // The counts after the first mean nothing (`super::one_dim`).
+        bool one = ONE_DIM && record[0] > 0;
+        record[1] = one ? 1u : min(record[1], 1u);
+        record[2] = one ? 1u : min(record[2], 1u);
+        cost = record[0] * record[1] * record[2] * 128u;
+    }
+}
+groupshared uint sums[JOBS];
+groupshared uint before_all;
+groupshared uint largest_asked;
+groupshared uint all_asked;
+groupshared uint refused_all;
+groupshared uint biggest_all;
+[RootSignature(RS)]
+[numthreads(JOBS, 1, 1)]
+void main(uint3 group : SV_GroupID, uint gi : SV_GroupIndex) {
+    // The count and the job at once (the table is JOBS jobs long, so the
+    // job is there to read whatever the count), and the budget's words
+    // beside them. One group charges: more groups would do nothing.
+    uint count = jobs.Load(0);
+    uint4 job = jobs.Load4(16 + gi * 16);
+    uint4 noted = uint4(0, 0, 0, 0);
+    uint biggest_noted = 0;
+    if (gi == 0) {
+        noted = budget.Load4(0);
+        biggest_noted = budget.Load(16);
+        largest_asked = 0;
+        all_asked = 0;
+        refused_all = 0;
+        biggest_all = 0;
+    }
+    bool active = group.x == 0 && gi < count;
+    uint record[5] = {0, 0, 0, 0, 0};
+    uint cost = 0;
+    uint asked = 0;
+    uint kind = (job.x >> 4) & 15;
+    uint words = active ? min((job.x >> 8) & 15, 5) : 0;
+    for (uint w = 0; w < words; w++) {
+        record[w] = load(job.x & 3, job.y + w * 4);
+    }
+    if (active) {
+        bound(kind, record, cost, asked);
+        cost *= job.x >> 16;
+    }
+    sums[gi] = min(cost, SAT);
+    if (gi == 0) {
+        before_all = noted.x;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint was;
+    if (active && kind > 2) {
+        InterlockedMax(largest_asked, asked, was);
+        InterlockedAdd(all_asked, min(asked, 1u << 24), was);
+    }
+    // Inclusive prefix sums, in lane order.
+    [unroll]
+    for (uint d = 1; d < JOBS; d <<= 1) {
+        uint add = gi >= d ? sums[gi - d] : 0u;
+        GroupMemoryBarrierWithGroupSync();
+        sums[gi] = min(sums[gi] + add, SAT);
+        GroupMemoryBarrierWithGroupSync();
+    }
+    uint before = before_all;
+    // A record fits whole after those before it, or runs empty; the first
+    // that does not fit takes the rest, so none with a cost after it fits.
+    bool fit = cost == 0 || before + sums[gi] <= BUDGET;
+    if (active && !fit) {
+        InterlockedAdd(refused_all, 1u, was);
+    }
+    if (active && cost > 0) {
+        InterlockedMax(biggest_all, cost, was);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (gi == 0 && group.x == 0) {
+        uint total = sums[JOBS - 1];
+        uint next = before + total > BUDGET ? BUDGET : before + total;
+        // Diagnostics as the passes of 64 note them: the largest group count
+        // a mesh record asked for and the groups asked in all; the records
+        // refused; the largest cost, if 2^22 or more.
+        uint4 now = uint4(next, noted.y, noted.z, noted.w + refused_all);
+        if (all_asked > 0) {
+            now.y = max(now.y, largest_asked);
+            now.z += all_asked;
+        }
+        if (any(now != noted)) {
+            budget.Store4(0, now);
+        }
+        if (biggest_all >= (1u << 22) && biggest_all > biggest_noted) {
+            budget.Store(16, biggest_all);
+        }
+    }
+    if (!active) {
+        return;
+    }
+    if (!fit) {
+        record[0] = 0;
+        record[1] = 0;
+        if (kind > 1) {
+            record[2] = 0;
+        }
+    }
+    for (uint s = 0; s < words; s++) {
+        dst_args.Store(job.z + s * 4, record[s]);
+    }
+}
+"#;
+
+/// Since the last frame-rate line: batch passes recorded, and of them those
+/// of one group ([`scan`]).
+pub(crate) static PASSES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// For the frame-rate line, while [`scan`] has made passes.
+pub(crate) fn line(frames: f64) {
+    let [passes, scanned] = [0, 1].map(|i| PASSES[i].swap(0, Relaxed) as f64 / frames);
+    if scanned > 0.0 {
+        tracing::info!(
+            "batched argument clamps per frame: {passes:.1} passes, {scanned:.1} of them one group with a prefix sum (VICTORY_CLAMP_SCAN)"
+        );
+    }
+}
+
 /// The words of a record of `kind` (PC argument numbering).
 pub(crate) fn words(kind: u32) -> Option<u32> {
     super::min_stride(kind).map(|bytes| bytes / 4)
@@ -262,10 +470,11 @@ impl Table {
 /// Records the pass over the table at `jobs` (a host address) into `dst`,
 /// which is in state `before` and left in `INDIRECT_ARGUMENT`: after every
 /// earlier shader write (the title's argument passes), before what reads
-/// the clamped records.
+/// the clamped records. `scan`: `c` is [`SCAN_SOURCE`]'s, one group.
 #[cfg(test)]
 pub(super) fn record(
     c: &Clamp,
+    scan: bool,
     l: &ID3D12GraphicsCommandList,
     (dst, before): (&ID3D12Resource, D3D12_RESOURCE_STATES),
     budget: u64,
@@ -273,11 +482,13 @@ pub(super) fn record(
     jobs: u64,
 ) {
     let narrow = super::narrow_list(l);
-    record_with(c, l, narrow.as_ref(), (dst, before), budget, sources, jobs);
+    record_with(c, scan, l, narrow.as_ref(), (dst, before), budget, sources, jobs);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn record_with(
     c: &Clamp,
+    scan: bool,
     l: &ID3D12GraphicsCommandList,
     narrow: Option<&ID3D12GraphicsCommandList7>,
     (dst, before): (&ID3D12Resource, D3D12_RESOURCE_STATES),
@@ -285,6 +496,8 @@ pub(super) fn record_with(
     sources: [u64; SOURCES],
     jobs: u64,
 ) {
+    PASSES[0].fetch_add(1, Relaxed);
+    PASSES[1].fetch_add(u64::from(scan), Relaxed);
     let after = transition(
         dst,
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -312,7 +525,7 @@ pub(super) fn record_with(
         l.SetComputeRootShaderResourceView(SOURCES as u32, jobs);
         l.SetComputeRootUnorderedAccessView(SOURCES as u32 + 1, dst.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(SOURCES as u32 + 2, budget);
-        l.Dispatch(JOBS.div_ceil(64), 1, 1);
+        l.Dispatch(if scan { 1 } else { JOBS.div_ceil(64) }, 1, 1);
         // Nothing else the pass writes is read before the next full wait
         // (the budget, by the next pass): only the records have to be there.
         match narrow {
