@@ -2578,6 +2578,60 @@ boat pictures (its risk, black or flashing pixels) were not looked at.
 What stays from the five: 85 and 84. Not tried: the boat mission for 88's submitting thread,
 a suspend and resume for 83's queue change.
 
+### ReVIctory's last two ports, and the mesh split (issue #91, runs 517-530, 2026-12-01)
+
+Measured as in #90 (above): town from Gapfels' save, 300 s read from 150 s, `VICTORY_AB=10`
+in both orders, `tools/ab-fit.py <log> 150`, fitted on the draws; boat from a copy of our
+save, frames kept. Scripts in `~/.local/share/victory-watch/i91/`, sheets in
+`~/Games/victory-logs/i91-pictures/`.
+
+**Pull request 92, `VICTORY_JOIN_BARRIERS_MORE`** (ReVIctory `7be73c1a`; only acts with
+`VICTORY_JOIN_BARRIERS=1`, which the play line does not set). `VICTORY_JOIN_BARRIERS` is read
+through `ab::pick`, so it switches within a run too. Alone: +0.20 ± 0.60 ms (run 517) and
++0.11 ± 0.32 ms (519) at the same draws, about 1,280 calls asked a frame and 1,080 made: still
+neutral, as in run 45. With it on both sides, `VICTORY_JOIN_BARRIERS_MORE` acts: 36 state
+changes folded a frame, calls made 1,093 to 929 (run 520) and 1,081 to 917 (521). The frame
++0.40 ± 0.28 and +0.11 ± 0.24 ms (residual sd 0.5), the card 94-95 % busy. ReVIctory's 1.34
+ms came from ~280 calls joined in their capture; here 165 fewer calls cost nothing measurable
+either way. No gain shown: closed. (Run 518 ended after 81 s on Xwayland's `BadRRCrtc`: a
+display change, not the card; the kernel had only the `dcn32_program_compbuf_size` REG_WAIT
+line, which stops `perf-batch.sh`. Its order was run again as 519.)
+
+**Pull request 94, `VICTORY_CLAMP_SCAN`** (ReVIctory `a2da39a3`, the scan alone). It acts:
+`batched argument clamps per frame: ~245 passes, all of them one group with a prefix sum` in
+its phases (about 274 at the boat), no `no batched argument clamp of one group` warning.
+Records refused (`indirect records a frame ran empty`) 0.00 in every line, both sides. Town at
+the same draws: **-0.49 ± 0.17 ms** (run 522, off first; residual sd 0.31) and **-0.32 ±
+0.21 ms** (523, on first; 0.39); pairs -0.25 ± 0.24 and -0.54 ± 0.31. Boat, by turns, off
+524/526/528 and on 525/527/529: the banks keep their sand; the lead's close-up clean in 524,
+525, 527 and 528. The branch's own flakes, one a side: the scaly shirt in 526 (off), the
+shiny skin in 529 (on). The tattoo on the bare back of the man at the whale (frame ~5700) is
+there in 524-526 and missing or faint in 527-529. In #90's boat runs, without this pull request,
+it is missing in 3 of 6 (500, 506, 507): a flake of its own, not this switch's. Merged, and
+`VICTORY_CLAMP_SCAN=1` set in `play-1080p.sh` (`=0` as before).
+
+**The mesh split (ReVIctory `6c1670ac` + `09ca6280`): not needed here.** `victory translate
+--list` over `shaders.rpf` with `VICTORY_MESH_OUTPUT_STRICT=1` (the test prefix, the play
+line's `VICTORY_PORT_CBV=1 VICTORY_NAN_SCRUB=1`, wave 64) refuses **71 of 8,765 mesh
+programs**: "a mesh shader whose outputs pass the host's 32 KiB", all characters' variants
+(`MS*_VS_PedTransform*` decals, fire, skin; `MS*_VS_Transform*` skin, spatter, fire
+prepasses, mirror reflections, one `MS_VS_TransformD`). Unset, they are emitted as they are.
+In play, by `first bind`: `MS_VS_TransformD` (`72da0ba1`) in every town run (frames 950-10,300),
+`MSNC_VS_PedTransformSkin_Decals` (`8a621a22`) in 5 of 6 boat runs (frame ~5,700, the
+whale), both also at the boat in 525. Their host mesh pipelines are made (0 `pipeline
+refused`), no hang, no lost device, and nothing of a broken mesh output (stray long triangles,
+characters torn) in any frame looked at. A boat run with `VICTORY_MESH_OUTPUT_STRICT=1` (530,
+cache warmed with it: 25,719 translated, 266 refused = 195 + the 71) logs those three as "its
+pipelines' draws are dropped", and every character is still there whole, the close-up and the
+tattoo too. vkd3d-proton and the driver take these programs past the cap and draw them, and
+what they draw is small enough that dropping it shows in no frame we kept. The split would
+change nothing visible here: the WIP branch `revictory/mesh-split` (`b5c698ab9`, never
+compiled) and its worktree were deleted. The DXIL validator was not run on them (the
+`--validate` pass printed nothing under Wine), so "valid DXIL" is not claimed, only "drawn".
+
+What stays from issue #91: pull request 94, on in play. Not tried: the boat series for 92 (not
+merged), six runs a side at the boat (three a side here, with #90's six for the tattoo).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
