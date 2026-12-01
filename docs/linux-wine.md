@@ -1215,6 +1215,20 @@ asked of Linux's `PAGEMAP_SCAN` without Wine's lock; their guards' later forms) 
 measured again here, where the write watch and the guards cost six to twelve times more.
 Not done yet. `tools/gapfels-data.sh` (beside the logs) makes such a data folder.
 
+### Skin no longer plastic: `VICTORY_TEXTURE_NO_WAIT` off in play.sh (issue #66 point 9, runs 465-470)
+
+`play.sh` set `VICTORY_TEXTURE_NO_WAIT=1` (from the Windows launcher's fast play): a texture refresh that
+finds the runtime remapping title memory goes on without waiting. BrayanOfficiel (0782fbea, RX 6950 XT,
+Linux) saw oily, plastic skin with it and matte skin without. Here, the boat cutscene, one run a side with
+frames kept (469 with it, 470 without), four shots matched by likeness: with it Jason's face and neck
+are wet and shiny in every close-up, without it matte with pores and stubble shadow (sheets
+`i66-pictures/skin66.png`, `skin66b.png` beside the logs). Earlier boat runs with it (397, 457, 458)
+show the same shine: this is the plastic skin seen during #56. Town, two runs a side, alternated:
+26.9 and 24.8 ms with it, 26.6 and 25.6 without (runs 465, 468; 466, 467; 6,400-6,600 draws a
+frame): no cost seen. `play.sh` no longer sets it (the code's default is off; `VICTORY_TEXTURE_NO_WAIT=1`
+as a KEY=VALUE brings it back). `play.ps1` (Windows) still sets it. LloydNicholson's `VICTORY_BAKE_WAITS`
+(#66 point 10) only mattered with it on: not taken.
+
 ### Crashes and races from other Linux AMD lines (issue #65, runs 461-464)
 
 Ported, each in its own commit (point 1, pool blocks retired, came earlier as pull request 71):
