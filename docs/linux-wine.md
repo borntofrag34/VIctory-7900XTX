@@ -2554,6 +2554,16 @@ fix's own effect, lighting classes no longer a frame behind where pixels change,
 told apart at this size. Merged under the rule for neutral changes: it acts, no cost, the
 picture clean, `=0` kept.
 
+**Pull request 88, the title's cache-flush list in the call of the lists around it**
+(`59143e23`, `VICTORY_TITLE_SUBMIT_MERGE=1`, off by default, read at load). Town, one build,
+on/off/off/on (runs 509-512): the patch applies (its line in both on-runs, title 1.0.2.1)
+and nothing hangs, in the first frames or after. But submissions a frame do not fall: 35.0
+and 38.1 on, 35.3 and 35.2 off; joined 17.9/20.4 against 18.1/18.0; the submitting thread
+18.9/19.9 ms against 19.1/18.8. Frame on against off at the same draws +0.17 ± 0.34 ms
+(residual sd 1.85), the card 96 % busy. The stub counts nothing of its own, so it is not
+seen acting: closed (ReVIctory's 29.0 against 27.8 fps was on Windows; the boat mission,
+where the submitting thread sets more of the pace, was not tried).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
