@@ -2351,6 +2351,40 @@ the build that landed): both mechanisms act (refused askings -282 and -302 a fra
 crash, no lost device. Their frames say nothing: other work on the machine (load average
 32) spread the phases by 10 to 18 ms.
 
+### At the PortWatch Lab's settings: 4K out from 1440p by FSR 4 Quality (`scripts/play-lab.sh`, runs 457-458, 2026-12-01)
+
+The Lab (portwatch-vi.xyz/lab) compares builds at a 3840x2160 output rendered at
+2560x1440 and upscaled, no frame generation. `scripts/play-lab.sh` is `play-1080p.sh` with
+`VICTORY_OUTPUT=3840x2160 VICTORY_FSR_4K=quality VICTORY_UI_PLANE_720=0` and MangoHud's
+counter and log. The log has `render=[2560, 1440] output=[3840, 2160]` at FSR 4.1.2's
+first temporal dispatch and a 3840x2160 swap chain; Wine shows it shrunk on the 1080p
+monitor. Each run 330 s, MangoHud's log over seconds 60 to 320 (`scripts/lab-frametimes.sh`
+reads it as the form does), `frame-stats.py` from 120 or 140 s:
+
+| | Boat mission, run 457 (our save) | Town, run 458 (Gapfels' save, `town-keys.txt` walk) |
+|---|---|---|
+| Average (MangoHud) | 32.1 fps, 8,354 frames | 32.5 fps, 8,436 frames |
+| 1% low (as the Lab works it out) | 14.2 fps | 12.8 fps |
+| Frame, median of the report lines | 32.0 ms | 31.3 ms |
+| Submitting thread worked | 30.9 ms | 25.1 ms |
+| Card busy | 95 % | 97 % |
+| VRAM in use (log's memory lines, median) | 14,797 MB | 14,239 MB |
+| RAM (MangoHud, mean / peak) | 30.0 / 32.4 GB | 30.2 / 32.1 GB |
+
+The card sets the pace here, where at 1080p it was the submitting thread with the card at
+about 92 %. The frame is close to 1080p's (town 25.6-26.8 ms in runs 340-342, boat 38 ms
+in run 252): the upscale fills the card's idle time. MangoHud reads the VRAM as 0 under
+Proton here; the log's lines are used instead.
+
+`VICTORY_CAPTURE_FULL=1` (new): the frames `VICTORY_CAPTURE` keeps, at their own size and
+not half, for the Lab's 3840x2160 evidence screenshot (run 458: `frame-7000.png`, Jason
+in the street). MangoHud's counter is drawn after, so it is not in them.
+
+A first try of the same settings inside a nested gamescope (Wayland backend under GNOME,
+gamescope 3.17) opened some 430 zenity windows within 30 s, then gamescope aborted
+("IWaitable hung up") and took the GNOME session with it. The kernel logged no card
+fault. Not needed: the title puts out 4K itself.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
