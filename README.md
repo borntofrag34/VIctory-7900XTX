@@ -272,7 +272,7 @@ desktop session).
 VICTORY_SCREEN=HDMI-1 scripts/play-lab.sh               # GAME_EXE=<executable>
 LAB_LOG=1 scripts/play-lab.sh                           # also a MangoHud frame-time log from 60 s, 10 minutes long
 scripts/lab-frametimes.sh ~/Games/victory-logs/lab/<log>.csv   # that log as the CSV the report form reads
-scripts/play-lab.sh VICTORY_CAPTURE='Z:\home\<you>\caps' VICTORY_CAPTURE_FULL=1   # 4K PNGs of the frames
+scripts/play-lab.sh VICTORY_CAPTURE='Z:\home\<you>\caps' VICTORY_CAPTURE_FULL=1 VICTORY_CAPTURE_FPS=1   # 4K PNGs with a counter
 ```
 
 For the report: average, lowest and highest fps from MangoHud's counter or its log
@@ -281,7 +281,8 @@ For the report: average, lowest and highest fps from MangoHud's counter or its l
 system counts it" lines (MangoHud reads 0 under Proton here); ray tracing off,
 upscaler "FSR, on Quality", frame generation none. The 4K screenshot the evidence
 channel asks for: `VICTORY_CAPTURE_FULL=1` saves the presented frames at their own
-size (diagnostics builds), without MangoHud's counter on them.
+size (diagnostics builds), and `VICTORY_CAPTURE_FPS=1` draws the layer's own frame-rate
+counter in their corner (MangoHud's is drawn after the frame is read back).
 
 | Lab settings, RX 7900 GRE, Ryzen 9 9900X, 2026-12-01 | Average | 1% low | Frame (median) | Card busy | VRAM | RAM |
 |---|---|---|---|---|---|---|

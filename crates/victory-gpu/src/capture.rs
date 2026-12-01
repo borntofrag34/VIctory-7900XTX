@@ -2,7 +2,8 @@
 //! with `VICTORY_CAPTURE=<folder>`, every frame whose number is a power of
 //! two (the frames the log reports) is saved as `frame-<n>.png`, at half
 //! size (`VICTORY_CAPTURE_FULL=1`: at the presented size, e.g. 3840x2160 for
-//! the PortWatch Lab's evidence screenshot). Only in builds with diagnostics.
+//! the PortWatch Lab's evidence screenshot; `VICTORY_CAPTURE_FPS=1`: with a
+//! frame-rate counter drawn in). Only in builds with diagnostics.
 
 use std::path::PathBuf;
 
@@ -167,6 +168,103 @@ fn full_size() -> bool {
     *FULL.get_or_init(|| std::env::var_os("VICTORY_CAPTURE_FULL").is_some_and(|v| v == "1"))
 }
 
+/// `VICTORY_CAPTURE_FPS=1`: saved frames carry a frame-rate counter in their
+/// top-left corner, as an overlay would show it: the presents of the last
+/// second as frames a second, and their mean frame time ([`note_present`]).
+/// For the PortWatch Lab's evidence screenshot, whose counter has to be in
+/// the picture (MangoHud draws on the window, after the frame is read back).
+fn fps_counter() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CAPTURE_FPS").is_some_and(|v| v == "1"))
+}
+
+/// Present times of the last second, for [`fps_counter`].
+static PRESENTS: std::sync::Mutex<std::collections::VecDeque<std::time::Instant>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// Notes a present of the title's (called at every present while capturing
+/// with [`fps_counter`]).
+pub(crate) fn note_present() {
+    if folder().is_none() || !fps_counter() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut q = PRESENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    q.push_back(now);
+    while q.front().is_some_and(|t| now.duration_since(*t).as_secs_f64() > 1.0) {
+        q.pop_front();
+    }
+}
+
+/// Frames a second and mean frame time over the last second's presents.
+fn measured_rate() -> Option<(f64, f64)> {
+    let q = PRESENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (first, last) = (q.front()?, q.back()?);
+    let span = last.duration_since(*first).as_secs_f64();
+    (q.len() >= 2 && span > 0.0).then(|| {
+        let ms = span * 1000.0 / (q.len() - 1) as f64;
+        (1000.0 / ms, ms)
+    })
+}
+
+/// 5x7 glyphs for the counter, a row a byte, the low 5 bits left to right.
+fn glyph(c: char) -> [u8; 7] {
+    match c {
+        '0' => [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e],
+        '1' => [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e],
+        '2' => [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f],
+        '3' => [0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e],
+        '4' => [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02],
+        '5' => [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e],
+        '6' => [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e],
+        '7' => [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
+        '9' => [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
+        '.' => [0, 0, 0, 0, 0, 0x0c, 0x0c],
+        'F' => [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10],
+        'P' => [0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10],
+        'S' => [0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e],
+        'M' => [0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11],
+        _ => [0; 7],
+    }
+}
+
+/// Draws "<fps> FPS <ms> MS" in white on a dark box in the top-left corner
+/// of RGB rows that each begin with a filter byte. Glyphs are 5x7 cells
+/// of `height / 270` pixels (8 at 2160 rows, 4 at 1080).
+fn stamp_fps(raw: &mut [u8], width: usize, height: usize) {
+    let Some((fps, ms)) = measured_rate() else { return };
+    let text = format!("{fps:.1} FPS {ms:.1} MS");
+    let cell = (height / 270).max(1);
+    let (pad, advance) = (2 * cell, 6 * cell);
+    let (box_w, box_h) = (2 * pad + text.chars().count() * advance - cell, 2 * pad + 7 * cell);
+    let stride = width * 3 + 1;
+    let mut put = |x: usize, y: usize, rgb: [u8; 3]| {
+        if x < width && y < height {
+            raw[y * stride + 1 + x * 3..][..3].copy_from_slice(&rgb);
+        }
+    };
+    for y in 0..box_h {
+        for x in 0..box_w {
+            put(x, y, [0, 0, 0]);
+        }
+    }
+    for (i, c) in text.chars().enumerate() {
+        let rows = glyph(c);
+        for (gy, bits) in rows.iter().enumerate() {
+            for gx in 0..5 {
+                if bits >> (4 - gx) & 1 == 1 {
+                    for dy in 0..cell {
+                        for dx in 0..cell {
+                            put(pad + i * advance + gx * cell + dx, pad + gy * cell + dy, [255, 255, 255]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Saves 8-bit RGBA or BGRA rows as `<name>.png`, at half size (or full,
 /// [`full_size`]).
 fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: &[u8]) {
@@ -187,6 +285,9 @@ fn save_as(name: &str, width: u32, height: u32, pitch: usize, bgra: bool, rows: 
                 raw.extend_from_slice(p);
             }
         }
+    }
+    if fps_counter() {
+        stamp_fps(&mut raw, w as usize, h as usize);
     }
     let png = encode(w, h, &raw);
     let path = folder.join(format!("{name}.png"));

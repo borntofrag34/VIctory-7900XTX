@@ -2378,7 +2378,10 @@ Proton here; the log's lines are used instead.
 
 `VICTORY_CAPTURE_FULL=1` (new): the frames `VICTORY_CAPTURE` keeps, at their own size and
 not half, for the Lab's 3840x2160 evidence screenshot (run 458: `frame-7000.png`, Jason
-in the street). MangoHud's counter is drawn after, so it is not in them.
+in the street). MangoHud's counter is drawn after, so it is not in them: with
+`VICTORY_CAPTURE_FPS=1` (new) the layer draws its own counter in the saved frames' corner,
+the presents of the last second as frames a second and their mean frame time (run 459:
+"33.1 FPS 30.2 MS" on `frame-7000.png` at 3840x2160).
 
 A first try of the same settings inside a nested gamescope (Wayland backend under GNOME,
 gamescope 3.17) opened some 430 zenity windows within 30 s, then gamescope aborted
