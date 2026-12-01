@@ -1307,7 +1307,8 @@ struct Hosted {
     has_made: std::sync::atomic::AtomicBool,
     /// Lock-free raw pointers to the immutable `Arc<HostTexture>` and optional
     /// `Arc<Twin>` for `!fills(&r.desc)` textures (render targets, depth, UAV),
-    /// which are never evicted or replaced until `Resource::drop`.
+    /// which are never evicted or replaced until the title's last release
+    /// ([`Resource::unhook`], which retires them as late as the resource).
     pinned_host: std::sync::atomic::AtomicPtr<HostTexture>,
     pinned_twin: std::sync::atomic::AtomicPtr<Twin>,
     /// The state and clear value the title created the texture with.
@@ -1318,6 +1319,9 @@ struct Hosted {
     used: std::sync::atomic::AtomicU64,
     /// The host refused to make it: not tried again.
     refused: std::sync::atomic::AtomicBool,
+    /// Taken out of every table of ours ([`Resource::unhook`]): at the
+    /// title's last release of a texture, its memory freed later.
+    unhooked: std::sync::atomic::AtomicBool,
     /// Its host copy was let go as idle once.
     gone: std::sync::atomic::AtomicBool,
     /// A texture of [`PLACED_TEXTURES`].
@@ -1582,7 +1586,7 @@ impl Held {
 #[cfg(windows)]
 impl Drop for Held {
     fn drop(&mut self) {
-        crate::object::release_boxed::<Resource>(self.0);
+        release_resource(self.0);
     }
 }
 
@@ -3067,6 +3071,7 @@ fn hand_out_resource(
             clear: (!clear.is_null()).then(|| unsafe { clear.cast::<[u32; 5]>().read_unaligned() }),
             used: std::sync::atomic::AtomicU64::new(0),
             refused: std::sync::atomic::AtomicBool::new(false),
+            unhooked: std::sync::atomic::AtomicBool::new(false),
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
@@ -3100,27 +3105,62 @@ fn hand_out_resource(
 #[cfg(windows)]
 impl Drop for Resource {
     fn drop(&mut self) {
+        let address = std::ptr::from_ref::<Resource>(self) as usize;
+        if self.host.unhooked.load(std::sync::atomic::Ordering::Relaxed) {
+            // A texture unhooked at the title's last release, freed now
+            // (`release_resource`). A list-translating thread that got its
+            // host copy before the unhook may have staged it after
+            // (`crate::texture` `staging`): that entry, by this address,
+            // goes with the memory.
+            crate::texture::unstage(address as This);
+        } else {
+            self.unhook();
+        }
+        if self.desc.dimension == BUFFER {
+            crate::shadow::unregister(address, self.data() as u64);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Resource {
+    /// Takes the resource out of every table of ours, once: at the title's
+    /// last release of a texture ([`release_resource`]), or at its drop.
+    /// Nothing of ours finds it afterwards and no host copy is made of it
+    /// again. Its memory goes later: a pass over a descriptor heap on a
+    /// list-translating thread may have read its address from a title slot
+    /// a moment before, and goes on to read its fields.
+    fn unhook(&self) {
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        if self.host.unhooked.swap(true, Relaxed) {
+            return;
+        }
+        // Before `made` is taken: a `hosted` that locks it after sees no
+        // copy and makes none, and the lock-free paths no pinned copy (a
+        // reader that took the pointer just before has a copy retired no
+        // sooner than this resource).
+        self.host.refused.store(true, Relaxed);
+        self.host.pinned_host.store(std::ptr::null_mut(), Release);
+        self.host.pinned_twin.store(std::ptr::null_mut(), Release);
+        let address = std::ptr::from_ref::<Resource>(self) as usize;
         // Out of the table of textures first: the sweep looks at the ones
         // in it, under its lock.
         if self.desc.dimension != BUFFER {
-            let address = std::ptr::from_ref::<Resource>(self) as usize;
             crate::texback::released(address);
             crate::texlate::gone(address);
             textures().remove(&address);
             if !fills(&self.desc) {
                 let mut targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
                 let at = self.data() as u64;
-                if targets.get(&at) == Some(&(std::ptr::from_ref::<Resource>(self) as usize)) {
+                if targets.get(&at) == Some(&address) {
                     targets.remove(&at);
                 }
             }
         }
-        let made = self
-            .host
-            .made
-            .get_mut()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        // Under the lock: a `hosted` running now either got its copy
+        // before (an `Arc` of its own) or finds none and `refused`.
+        let made = self.host.made.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.host.has_made.store(false, Release);
         #[cfg(feature = "diagnostics")]
         if made
             .as_ref()
@@ -3146,15 +3186,41 @@ impl Drop for Resource {
                 crate::host::retire(twin);
             }
         }
-        crate::texture::forget(std::ptr::from_ref::<Resource>(self) as usize);
-        crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
-        if self.desc.dimension == BUFFER {
-            crate::shadow::unregister(
-                std::ptr::from_ref::<Resource>(self) as usize,
-                self.data() as u64,
-            );
-        }
+        // After `made` is taken: a `hosted` that made a copy just before
+        // noted it here (`crate::descriptor::texture_made`).
+        crate::texture::forget(address);
+        crate::descriptor::forget(address);
     }
+}
+
+/// Whether a texture's last release frees its memory late
+/// ([`release_resource`]). `VICTORY_FREE_LATE=0`: at once, as before.
+#[cfg(windows)]
+fn free_late() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FREE_LATE").is_none_or(|v| v != "0"))
+}
+
+/// Release of a title resource. A texture's last release takes it out of
+/// our tables at once and frees its memory about two frames later
+/// ([`crate::host::retire`], `VICTORY_BURY_LAG` submissions): a pass over
+/// a descriptor heap on a list-translating thread may have read its
+/// address from a title slot just before the release, and would read
+/// freed memory (dkdknight/victory-fork d8f4e833, by BrayanOfficiel
+/// 33762ca4: a crash with 0xc000001d under `VICTORY_THIN=1`). Buffers are
+/// freed at once, as before.
+fn release_resource(this: This) -> u32 {
+    #[cfg(windows)]
+    if free_late() {
+        return object::release_boxed_into::<Resource>(this, |r| {
+            if r.desc.dimension == BUFFER {
+                return drop(r);
+            }
+            r.unhook();
+            crate::host::retire(r);
+        });
+    }
+    object::release_boxed::<Resource>(this)
 }
 
 pub(crate) extern "system" fn create_committed(
@@ -3533,7 +3599,7 @@ extern "system" fn resource_query(this: This, iid: *const Iid, out: *mut This) -
     )
 }
 extern "system" fn resource_release(this: This) -> u32 {
-    object::release_boxed::<Resource>(this)
+    release_resource(this)
 }
 /// Memory is always mapped (subresources are not told apart yet); a null
 /// `out` only asks for residency.
