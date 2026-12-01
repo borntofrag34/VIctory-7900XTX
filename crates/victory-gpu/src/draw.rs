@@ -4334,6 +4334,11 @@ impl State {
                     crate::descriptor::view_at(words[1], words[2])
                 };
                 match view {
+                    Some(View::Constant(address, size)) if address == 0 || size == 0 => {
+                        // A null view (`create_cbv` without a description):
+                        // a null constant buffer view, nothing to copy.
+                        host.make_at(index, &View::Constant(0, 0));
+                    }
                     Some(View::Constant(address, size)) => {
                         // Fresh dynamic slots start with zero stride/kind word
                         // (cleared in `null_dynamic_many` before release).

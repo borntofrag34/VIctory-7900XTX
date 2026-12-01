@@ -1784,12 +1784,16 @@ fn words<const N: usize>(desc: *const [u32; N]) -> Option<[u32; N]> {
     (!desc.is_null()).then(|| unsafe { desc.read_unaligned() })
 }
 
-/// Device method.
+/// Device method. A null description makes a null view (D3D12's own
+/// rule): the slot no longer names the view written there before, which
+/// left in place would show the old buffer to the next draw that reads the
+/// slot (`View::Constant(0, 0)`; Vice-Tay PR #291, from VIctory-NVIDIA #2449).
 pub(crate) extern "system" fn create_cbv(_: This, desc: *const [u32; 4], handle: u64) {
-    if let Some([lo, hi, size, _]) = words(desc) {
-        let address = u64::from(lo) | u64::from(hi) << 32;
-        record(handle, View::Constant(address, size));
-    }
+    let view = match words(desc) {
+        Some([lo, hi, size, _]) => View::Constant(u64::from(lo) | u64::from(hi) << 32, size),
+        None => View::Constant(0, 0),
+    };
+    record(handle, view);
 }
 
 /// Device method.
@@ -2373,6 +2377,9 @@ mod tests {
         let (s0, s1, s2, s3) = (at(0), at(1), at(2), at(3));
         create_cbv(null, &[0x1000, 1, 256, 0], s0);
         assert_eq!(view(s0), Some(View::Constant(0x1_0000_1000, 256)));
+        // A null description makes a null view, not the old one again.
+        create_cbv(null, std::ptr::null(), s3);
+        assert_eq!(view(s3), Some(View::Constant(0, 0)));
         create_srv(null, null, std::ptr::null(), s1);
         assert_eq!(view(s1), Some(View::Shader(0, None)));
         // The same view twice is one entry.
