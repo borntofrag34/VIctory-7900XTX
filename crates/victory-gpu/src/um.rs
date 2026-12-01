@@ -34,7 +34,14 @@ pub(crate) use cpu_reservation::{cpu_ask, cpu_pointer};
 const K64: usize = 64 << 10;
 
 pub const CELL: usize = 4 << 20;
-pub const SPACE: (usize, usize) = (CELL, 1 << 37);
+/// The title's address space as declared to the driver: from 4 GiB here (xmem
+/// starts at 4 MiB and moves our own heap above 128 GiB with an allocator of
+/// its own). Below 4 GiB lie our own heap and the title's 32-bit heap (renderer
+/// port 1's), which the driver must not take for title memory: everything it
+/// is asked to import inside the space it makes a mirror of title memory.
+/// `XMemVirtualAlloc` puts the title's other memory in [4 GiB, 128 GiB) already
+/// (`address_range`).
+pub const SPACE: (usize, usize) = (1 << 32, 1 << 37);
 
 const APPLICATION_INFO: u32 = 0;
 const INSTANCE_CREATE_INFO: u32 = 1;
@@ -465,7 +472,9 @@ pub(crate) fn mirror_wanted() {
 
 pub(crate) fn own(bytes: usize, card: bool) -> Option<usize> {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    const REACH: usize = 0xE000_0000;
+    // xmem's line between memory of its own the CPU reads and the card's,
+    // moved into the space (which starts at 4 GiB here).
+    const REACH: usize = SPACE.0 + 0xE000_0000;
     get()?;
     let (lowest, highest) = if card {
         (REACH, SPACE.1)

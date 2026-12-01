@@ -137,7 +137,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // `VICTORY_UM=1` (issue #86): committed private memory becomes the card
     // driver's own; it is shown in whole cells (`victory_gpu::um::CELL`).
-    let backed = um_back::backs(base, size, kind, protect, placeholder);
+    let backed = um_back::backs(base, size, kind, flags, protect, placeholder);
     let asked_size = size;
     let size = if backed { size.next_multiple_of(um_back::CELL) } else { size };
     if backed {
