@@ -2564,6 +2564,79 @@ and 38.1 on, 35.3 and 35.2 off; joined 17.9/20.4 against 18.1/18.0; the submitti
 seen acting: closed (ReVIctory's 29.0 against 27.8 fps was on Windows; the boat mission,
 where the submitting thread sets more of the pace, was not tried).
 
+### xmem's unified memory, ported (`VICTORY_UM=1`, off by default; issue #86, 2026-12-01)
+
+lobomfz/VIctory-xmem (37bb30f9, GPL-3.0-or-later) has the card read and write the title's
+memory where the title has it: its patched RADV (`patches/xmem/mesa.patch`, an alias
+extension of `vkMapMemory2`) makes the title's pages buffer objects of the driver's, shown
+at the title's addresses, and gives the card ranges of its own address space that point at
+them ("mirrors"). Nothing of the title's buffers and windows is copied; a thread moves
+64 KiB pages between the PC's memory and the card's by how much the card reads them. Its
+measurement in town (runs 470/472): 3.5 GB resident against our 16, 9.3 GB of the card
+against 14.2, 20 GB of the PC's memory in use against 28, at 29 frames a second against our
+34-42.
+
+**What it needs**: the patched RADV and vkd3d-proton of `patches/xmem/`
+(`scripts/xmem-deps.sh`), used per run with `scripts/xmem-env.sh` (`VK_DRIVER_FILES` for
+that process tree only, a prefix of its own, never `~/Games/victory-proton`). With
+another driver `VICTORY_UM=1` says one warning and everything is as without it; without
+the switch nothing of it is called.
+
+**What is ported** (branch `i86-um-port`, one commit a stage):
+
+| Stage | What | From xmem |
+|---|---|---|
+| 1 | `crates/victory-gpu/src/um.rs`, `um/{lazy,residency,cpu_reservation}.rs` as they are; `um/glue.rs` for what this tree names otherwise or lacks | `um.rs`, `um/*` |
+| | The title space declared to the driver is [4 GiB, 128 GiB): our heap and the title's 32-bit heap (renderer port 1's) lie below, where the driver must not take an import for title memory | xmem moves our heap above 128 GiB instead (`port_heap.rs`) |
+| 2a | Committed private memory (`XMemVirtualAlloc`): a driver pool aliased where the title has it (`xmem/um_back.rs`) | `back`, `unback` |
+| 2b | Physical pages: a driver pool (the section stays for the pages' names, holds nothing); mapping is `um::lazy::bind`; DirectStorage writes through the pool's window; `wine_map` off (the driver replaces placeholders) | `XMemAllocatePhysicalPages`, `bind.rs` |
+| 3a | Copies of title buffers and windows are the driver's mirror (`um::place_for` first); no write watch on its memory; lazy pages in `safecopy` and the fault handler | `shadow.rs`, `watch.rs`, `safecopy.rs` |
+| 3b | The guards: pages not mapped yet count as guarded with no protection; the driver's memory is a view to them; file reads map lazy pages first | `watch.rs` |
+| 3c | Textures and sparse reads go by the driver's pieces (a bound page is there) | `texture.rs`, `host.rs` |
+| 3d | Copies into the driver's memory are the card's alone (`Placed::card_only`); textures in pages moved to the card are hashed at every check | `host/place.rs`, `texture.rs` |
+| | Pages the card reads are shown to it first and heated for the card's memory (`um::lazy::want`, `heat_from`) when a list binds a copy or finds one by address | `host.rs`, `shadow.rs` |
+
+**What is not**, and why:
+
+- xmem's frame records and memory by address (`records.rs`, `memory.rs`'s in-place
+  directory, `draw.rs`'s root words and tables): its own design for descriptors and ray
+  tracing; ours goes through `shadow::find`, which places in the mirror.
+- Direct vertex and index buffers from the mirror (`gpu_at`), typed views on it
+  (`mirrored_srv`/`uav`), write-combined reads of the card's memory (`read_wc`):
+  performance; the shadows' path does the same through one more lookup.
+- `watch::retire` (a page the CPU touches while on the card is moved back to the PC's
+  memory): a stub that refuses, so such a page stays on the card, written over the bus.
+  Correct, slower if the CPU reads it often.
+- xmem's diagnostics (texture ledger, its panel, frame records).
+
+**State**: compiles, `cargo xwin clippy --workspace --all-targets [--all-features] -D
+warnings` clean. Unit test `um::tests::patched_radv_shows_its_memory_where_we_ask_to_the_cpu_and_the_card`
+on the patched RADV; the rest of the crate's tests on the stock driver against the base.
+**Never run in the title**: not for play until measured.
+
+**Measurement** (later, by turns, the diagnostics build of `i86-um-port`, Gapfels' town
+save and the `town-keys.txt` walk as runs 458/471; boat as in issue #77):
+
+1. Build the drivers once: `scripts/xmem-deps.sh` (or copy them as in
+   `~/.local/share/victory-xmem-deps/BUILT-FROM.txt`). The prefix `scripts/xmem-env.sh`
+   makes is new: warm the shader cache in it first, or the first runs measure
+   compilation.
+2. One run with `scripts/xmem-env.sh scripts/play-lab.sh VICTORY_UM=1`, 120 s, watching
+   the log for: "unified memory: title graphics memory is the card driver's own" (the
+   probe passed), "lazy pages: ...", "page residency: ...", no "the driver did not bind
+   physical pages", no "a page the title touched could not be mapped", no device lost,
+   nothing in `dmesg`. If the picture is wrong or the title stops, stop there.
+3. Town, 4 runs by turns: `scripts/xmem-env.sh scripts/play-lab.sh` with and without
+   `VICTORY_UM=1` (the same driver on both sides, so only the layer differs), 330 s,
+   `measure.py <name> --seconds 330 --from 140`. Read at 230 s: the process's resident
+   set and the system's RAM (MangoHud), "video memory as the system counts it",
+   "memory: ... host copies of title memory" (copies down to textures), frame-stats.
+   Criteria: RAM and the card's memory down; frame time within ±0.3 ms of the other side
+   (xmem was slower than us: watch "unified memory: N MiB streamed from VRAM" and the
+   residency line).
+4. Then the same against `scripts/play-lab.sh` on the stock driver (our build as played).
+5. Boat, picture: 6 runs a side by turns, `VICTORY_CAPTURE_WORLD=1`, the close-up at 228 s.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
