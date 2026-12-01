@@ -1851,11 +1851,16 @@ pub(crate) fn staged(resource: This, ask: bool) -> Option<(u64, bool)> {
 /// Whether `[at, at + len)` is committed memory (streamed textures may be
 /// unmapped until their pages arrive).
 pub(crate) fn committed(at: *const u8, len: usize) -> bool {
-    if by_query() {
-        return committed_by_query(at, len);
-    }
     if len == 0 {
         return true;
+    }
+    // `VICTORY_UM=1`: pages the driver shows lazily are there though the
+    // kernel does not map them yet (lobomfz/VIctory-xmem's texture.rs).
+    if let Some(there) = crate::um::lazy::there(at as usize, len) {
+        return there;
+    }
+    if by_query() {
+        return committed_by_query(at, len);
     }
     let (there, of) = readable(at as usize, len, true);
     there == of
@@ -1884,6 +1889,40 @@ fn by_query() -> bool {
 /// A page that is committed and may not be read counts as not there, which
 /// is what the callers ask for: they read or write the memory next.
 fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
+    const KERNEL_PAGE: usize = 4096;
+    // `VICTORY_UM=1`: by the driver's pieces (lobomfz/VIctory-xmem): a page
+    // bound to a pool is there, one reserved and not bound is not.
+    if !crate::um::lazy::touches(at, len) {
+        return readable_plain(at, len, all);
+    }
+    let of = at.saturating_add(len - 1) / KERNEL_PAGE - at / KERNEL_PAGE + 1;
+    let (mut there, mut done) = (0, 0);
+    while done < len {
+        let (piece, n) = crate::um::lazy::run(at + done, len - done);
+        let pages = (at + done + n - 1) / KERNEL_PAGE - (at + done) / KERNEL_PAGE + 1;
+        match piece {
+            crate::um::lazy::Piece::Through(_) => there += pages,
+            crate::um::lazy::Piece::Hole => {
+                if all {
+                    return (there, of);
+                }
+            }
+            crate::um::lazy::Piece::Plain => {
+                let (found, asked) = readable_plain(at + done, n, all);
+                there += found;
+                if all && found != asked {
+                    return (there, of);
+                }
+            }
+        }
+        done += n;
+    }
+    (there.min(of), of)
+}
+
+/// [`readable`] of memory the driver does not show lazily.
+#[track_caller]
+fn readable_plain(at: usize, len: usize, all: bool) -> (usize, usize) {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     const KERNEL_PAGE: usize = 4096;

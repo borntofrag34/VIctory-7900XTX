@@ -10857,7 +10857,31 @@ fn read_sparse(src: *const u8, dst: *mut u8, len: usize) {
     while offset < len {
         let at = src.wrapping_add(offset);
         let to = dst.wrapping_add(offset);
-        let remaining = len - offset;
+        let mut remaining = len - offset;
+        // `VICTORY_UM=1`: by the driver's pieces (lobomfz/VIctory-xmem's
+        // host.rs): a page bound to a pool is read (its fault maps it), one
+        // reserved and not bound is zeros, the rest as below.
+        if crate::um::lazy::touches(at as usize, remaining) {
+            let (piece, n) = crate::um::lazy::run(at as usize, remaining);
+            match piece {
+                crate::um::lazy::Piece::Through(_) => {
+                    if !read(at, to, n) {
+                        read_pieces(at, to, n);
+                    }
+                    offset += n;
+                    continue;
+                }
+                crate::um::lazy::Piece::Hole => {
+                    #[cfg(feature = "diagnostics")]
+                    crate::copystat::add(crate::copystat::C::Unmapped, n as u64);
+                    // SAFETY: this path is only used with a writable host destination.
+                    unsafe { to.write_bytes(0, n) };
+                    offset += n;
+                    continue;
+                }
+                crate::um::lazy::Piece::Plain => remaining = n,
+            }
+        }
         // SAFETY: the query inspects an address and fills a local structure.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let size = unsafe { VirtualQuery(at.cast(), &mut info, size_of_val(&info)) };
