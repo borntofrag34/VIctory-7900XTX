@@ -126,6 +126,49 @@ fn water_readback_preserves_texels_outside_bound_uavs() {
     assert_eq!(crate::texback::landed_counts(), [3, 9, 8, 14, 5]);
 }
 
+/// A back-copied texture written, whose memory the title then reuses (its
+/// ticket goes stale), and written again in the same list: the second write
+/// registers the read-back again. Before, the stale entry stopped it and the
+/// read-back was dropped (the title's ocean height map read back nothing;
+/// trustno1-coder/VIctory-NVIDIA PR 686, from fxceless 1376).
+#[test]
+fn a_rewritten_back_texture_after_reuse_is_read_back() {
+    const CHILD: &str = "VICTORY_TEST_TEXBACK_REUSE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("VICTORY_D3D12_WARP", "1")
+            .env("VICTORY_TEXTURE_BACK", "8x8f41")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let Some(host) = crate::host::host() else {
+        eprintln!("texture readback test skipped: no D3D12 WARP device");
+        return;
+    };
+    let owner = texture(1, 1, D3D12_TEXTURE_LAYOUT_UNKNOWN);
+    let title = owner.as_raw().cast();
+    let (_, at, _) = crate::resource::title_texture(title).unwrap();
+    let list = host.new_list().unwrap();
+    list.texture_written(title, None);
+    assert!(list.back_wanted_fresh(title), "the write registered a read-back");
+    // The title reuses the texture's memory: the ticket goes stale.
+    crate::texback::replaced(at);
+    assert!(!list.back_wanted_fresh(title), "the reuse made the read-back stale");
+    list.texture_written(title, None);
+    assert!(list.back_wanted_fresh(title), "the second write registered the read-back again");
+    list.close();
+    assert_eq!(list.recorded_texture_readbacks(), 1, "the texture written again is read back");
+    host.execute(&[&list]);
+}
+
 fn verify_readback(host: &crate::host::Host, slices: u16) {
     let owner = texture(slices, 3, D3D12_TEXTURE_LAYOUT_UNKNOWN);
     let title = owner.as_raw().cast();

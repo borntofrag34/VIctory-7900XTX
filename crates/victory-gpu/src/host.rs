@@ -8210,11 +8210,28 @@ impl HostList {
     pub(crate) fn texture_written(&self, resource: crate::object::This, view: Option<&[u32; 10]>) {
         let Some(format) = crate::texback::wanted_format(resource) else { return };
         let mut deferred = self.deferred();
-        if let Some(target) = deferred.back_wanted.iter_mut().find(|target| target.owner() == resource as usize) {
-            target.include(view);
-        } else if let Some(target) = crate::texback::Target::new(resource, format, view) {
-            deferred.back_wanted.push(target);
+        let existing = deferred.back_wanted.iter_mut().find(|target| target.owner() == resource as usize);
+        match existing {
+            Some(target) if target.fresh() => target.include(view),
+            // Its ticket went stale (the title reused or remapped the memory
+            // it tiles into since): a fresh target in its place, or the
+            // read-back is dropped as one of memory the texture no longer
+            // holds, and the title reads back nothing (the ocean's height
+            // map; trustno1-coder/VIctory-NVIDIA PR 686, from fxceless 1376).
+            Some(target) => {
+                if let Some(fresh) = crate::texback::Target::new(resource, format, view) {
+                    *target = fresh;
+                }
+            }
+            None => deferred.back_wanted.extend(crate::texback::Target::new(resource, format, view)),
         }
+    }
+
+    /// For tests: whether the list's read-back has a target for `resource`
+    /// whose ticket has not gone stale.
+    #[cfg(all(test, feature = "diagnostics"))]
+    pub(crate) fn back_wanted_fresh(&self, resource: crate::object::This) -> bool {
+        self.deferred().back_wanted.iter().any(|t| t.owner() == resource as usize && t.fresh())
     }
 
     #[cfg(all(test, feature = "diagnostics"))]

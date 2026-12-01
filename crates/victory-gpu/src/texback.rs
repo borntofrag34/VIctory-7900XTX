@@ -186,6 +186,12 @@ impl Target {
 
     pub(crate) fn owner(&self) -> usize { self.ticket.owner }
 
+    /// Whether the ticket is still valid: the texture's memory has not been
+    /// reused or remapped since it was registered. A stale target is
+    /// registered again, so that the read-back goes to the memory the
+    /// texture is in now.
+    pub(crate) fn fresh(&self) -> bool { self.ticket.valid.load(Ordering::Acquire) }
+
     /// Whether the title layout can accept any subresource after a GPU copy.
     pub(crate) fn can_tile(&self) -> bool {
         if self.layout.addressable() {
