@@ -59,9 +59,18 @@ pub(super) struct Placed {
     pub(super) shadow: std::sync::Arc<Shadow>,
     /// Upload memory the list copies from, to be given the source's bytes.
     from: Option<usize>,
+    /// The destination is title memory the card driver shows (`VICTORY_UM=1`):
+    /// the card's copy is the only one, nothing is done again on the CPU
+    /// (lobomfz/VIctory-xmem's place.rs).
+    card_only: bool,
 }
 
 impl Placed {
+    /// See the field.
+    pub(super) fn card_only(&self) -> bool {
+        self.card_only
+    }
+
     /// Whether the card copies the bytes the CPU takes out of the source at
     /// submission (out of the list's upload memory), not a host copy that
     /// shaders write.
@@ -74,6 +83,9 @@ impl Placed {
         let source = touches(written, self.src, self.src + self.len);
         if source && self.from.is_some() {
             return Waits::Yes;
+        }
+        if self.card_only {
+            return Waits::No;
         }
         match source || touches(written, self.dst, self.dst + self.len) {
             true => Waits::ForReaders,
@@ -96,7 +108,7 @@ impl Placed {
             // SAFETY: the list's own upload memory of that many bytes.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to as *mut u8, self.len) };
         }
-        if !free {
+        if !free || self.card_only {
             return None;
         }
         card_steps::copied_late(self.dst, self.len);
@@ -263,6 +275,13 @@ fn from_place() -> bool {
 /// memory itself where the card has it in place ([`from_place`]): what it
 /// holds at a place in a list is not what title memory holds at submission.
 fn shaders_own(src: usize, len: usize) -> Option<std::sync::Arc<Shadow>> {
+    // Title memory the card driver shows (`VICTORY_UM=1`): the card has it in
+    // place, copies take it there (lobomfz/VIctory-xmem's place.rs).
+    if crate::um::placeable(src as u64, len as u64)
+        && let Some(placed) = crate::shadow::find(src as u64, len as u64).filter(|s| s.in_place())
+    {
+        return Some(placed);
+    }
     crate::shadow::peek(src as u64, len as u64).filter(|s| if s.in_place() { from_place() } else { s.written() })
 }
 
@@ -276,9 +295,15 @@ impl HostList {
         let Some(host) = host() else {
             return false;
         };
-        let Some(to) = crate::shadow::peek(dst as u64, len as u64).filter(|s| !s.in_place()) else {
+        // A destination the card driver shows (`VICTORY_UM=1`) is copied by
+        // the card alone; other in-place destinations are done at submission.
+        let placed = crate::um::placeable(dst as u64, len as u64)
+            .then(|| crate::shadow::find(dst as u64, len as u64).filter(|s| s.in_place()))
+            .flatten();
+        let Some(to) = placed.or_else(|| crate::shadow::peek(dst as u64, len as u64).filter(|s| !s.in_place())) else {
             return false;
         };
+        let card_only = to.in_place();
         let own = shaders_own(src, len);
         let scratch = match &own {
             Some(_) => None,
@@ -290,13 +315,17 @@ impl HostList {
         };
         let at = to.offset(dst as u64);
         // What the title's CPU wrote around and under it so far goes first.
-        to.refresh(self, dst as u64, len as u64);
+        if !card_only {
+            to.refresh(self, dst as u64, len as u64);
+        }
         // SAFETY (both): an open list; live buffers (the list holds the
         // copies and its scratch memory), ranges inside them.
         unsafe { wait_for_all(host, &self.list) };
         match (&own, &scratch) {
             (Some(from), _) => {
-                from.refresh(self, src as u64, len as u64);
+                if !from.in_place() {
+                    from.refresh(self, src as u64, len as u64);
+                }
                 let offset = from.offset(src as u64);
                 if from.buffer.as_raw() == to.buffer.as_raw() {
                     let Some(between) = self.between(host, len as u64) else {
@@ -332,8 +361,11 @@ impl HostList {
             len,
             shadow: to,
             from: scratch.map(|s| s.2 as usize),
+            card_only,
         }));
-        deferred.title_written();
+        if !card_only {
+            deferred.title_written();
+        }
         self.changed_something();
         true
     }

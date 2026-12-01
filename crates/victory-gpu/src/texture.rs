@@ -1410,6 +1410,10 @@ impl Staging {
             crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
             return size;
         }
+        // `VICTORY_UM=1`: pages of the driver's that lie in the card's memory
+        // (um::residency moved them there) are written by the card behind
+        // the guards' back: hashed at every check (lobomfz/VIctory-xmem).
+        let on_card = crate::um::touches_card(start, size);
         // View memory has no write-watch, and a texture there was hashed
         // whole at every check: 229 MB and 51 ms a frame in a gameplay view
         // where two textures change (run 58). It is guarded now, as buffers
@@ -1427,6 +1431,7 @@ impl Staging {
         // The guard saw a write since the last check.
         let mut seen = false;
         if !alone
+            && !on_card
             && *GUARD.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_GUARD").is_none_or(|v| v != "0"))
             && let Some((now, written)) = waited(1, || crate::watch::writes(start, start + size, true))
         {
