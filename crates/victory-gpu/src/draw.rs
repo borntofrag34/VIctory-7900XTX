@@ -1465,9 +1465,11 @@ impl State {
         unsafe {
             if compute {
                 list.list
+                    .quiet()
                     .SetComputeRoot32BitConstants(param, values.len() as u32, values.as_ptr().cast(), 0);
             } else {
                 list.list
+                    .quiet()
                     .SetGraphicsRoot32BitConstants(param, values.len() as u32, values.as_ptr().cast(), 0);
             }
         }
@@ -2122,7 +2124,7 @@ impl State {
             }
             if count != 0 {
                 // SAFETY: an open list and shader-visible heaps.
-                unsafe { l.SetDescriptorHeaps(&heaps[..count]) };
+                unsafe { l.quiet().SetDescriptorHeaps(&heaps[..count]) };
             }
             self.host_heaps = self.heaps;
             self.host_heaps_set = true;
@@ -2142,9 +2144,9 @@ impl State {
             // SAFETY: an open list and a live root signature.
             unsafe {
                 if compute {
-                    l.SetComputeRootSignature(&p.root);
+                    l.quiet().SetComputeRootSignature(&p.root);
                 } else {
-                    l.SetGraphicsRootSignature(&p.root);
+                    l.quiet().SetGraphicsRootSignature(&p.root);
                 }
             }
             self.clear_host_roots(domain);
@@ -2154,7 +2156,7 @@ impl State {
         // address is another host pipeline (the list keeps the old one).
         if self.host_pipeline != p.pso.as_raw() as usize {
             // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
+            unsafe { l.quiet().SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
             // The title may release the pipeline before it submits the list.
             list.bind_pipeline(&p.name, &p.pso, &p.root);
