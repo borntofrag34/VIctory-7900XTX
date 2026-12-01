@@ -1215,6 +1215,36 @@ asked of Linux's `PAGEMAP_SCAN` without Wine's lock; their guards' later forms) 
 measured again here, where the write watch and the guards cost six to twelve times more.
 Not done yet. `tools/gapfels-data.sh` (beside the logs) makes such a data folder.
 
+### Crashes and races from other Linux AMD lines (issue #65, runs 461-464)
+
+Ported, each in its own commit (point 1, pool blocks retired, came earlier as pull request 71):
+
+- The title's two watchdogs no longer store to address 0: the hang handler after "Unsignaled
+  CrossQueueBarrier" (`+0x23cf683`) logs and returns, the heartbeat watchdog (`+0x2215c35`) goes on;
+  bytes compared first, `VICTORY_TITLE_WATCHDOG=1` keeps both (zocram4cc 932517f9, 2cc75b46).
+- Queues: `Release` waits for `release_held` before freeing the queue (fsrajner 6159c6a2); fences held
+  in queue waits and signals and in late signals keep a COM reference (`fence::FenceRef`, zocram4cc
+  c7493336; the line's own Signal/Wait jobs still hold an address, as in the source).
+- DirectStorage: a queued read keeps its source file (anoyarou a64f73d6, from Belobug #518).
+- XMem: freed physical page numbers are given again before they pass the title's 21 bits
+  (zocram4cc 2555de00). How close a run comes to the limit is not logged.
+- Bound render and depth targets kept on the host list at `OMSetRenderTargets` (VIctory-NVIDIA PR 2542).
+- XAsync: `pending_with`'s state in an `Arc` the worker holds, the worker completes its own call
+  (Vice-Tay PR 348).
+- Vice-Tay PR 291's leftovers: a CBV with a null description makes a null view; a dropped view heap
+  leaves `memory::heaps`; pipeline stream sub-objects bounds-checked (bc78af6).
+- A texture's last release takes it out of our tables at once and frees it `VICTORY_BURY_LAG`
+  submissions later (`VICTORY_FREE_LATE=0`: at once; BrayanOfficiel 33762ca4 from dkdknight d8f4e833);
+  ours also clears the pinned host copy and twin at that release.
+
+Unit tests under Wine: `victory-gpu` 145 passed (queue, fence, descriptor, pipeline, object, draw,
+resource); one failure, `views_are_made_beside_the_heap_and_copied_in`, fails the same on linux-wine
+without these. `victory-hle` 58 passed (xasync, dstorage, xmem). Runs, play-1080p settings: town
+26.5 ms before (run 461) and 26.4 after (462) at 6,531 and 6,600 draws a frame; the boat (463) and 10
+minutes in town (464) with no amdgpu line in the kernel log, no device removed, the same warnings as
+before (267 kinds and counts alike in town). Both watchdog sites logged as patched at start. None of
+these races was seen here before them; they are kept as prevention.
+
 ### Legacy multiply-add fused, as RDNA 2 runs it (pull request 74, runs 457-460)
 
 `v_mac_legacy_f32` and `v_mad_legacy_f32` become one multiply-add of flushed sources, with the legacy
