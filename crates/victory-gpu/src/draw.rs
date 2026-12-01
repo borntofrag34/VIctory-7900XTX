@@ -682,6 +682,9 @@ pub(crate) struct State {
     /// This recording, for [`crate::descriptor::host::HostHeap::make_listed`]
     /// (0: it has none yet).
     recording: u64,
+    /// [`State::bind`] binds again from the start, after a pass of ours
+    /// recorded in the middle of it took the title's state.
+    rebinding: bool,
 }
 
 impl Drop for State {
@@ -2070,6 +2073,11 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
+        // A pass of ours since the last draw (a depth plane drawn for a
+        // copy's use): the title's targets, viewports and the rest again.
+        if list.take_title_state_lost() {
+            self.replay(list);
+        }
         let l = &list.list;
         // Textures picked by index, before anything asks for them.
         self.early_textures(list, p, compute);
@@ -2167,6 +2175,18 @@ impl State {
             }
             let made = self.tables(list, &t.tables, &t.host.half_views, compute);
             STORES.set(true);
+            // A depth plane this draw reads was drawn just now
+            // (`HostList::twin_use`): our pass took the pipeline, root
+            // signature, targets and the rest that were set above. The
+            // title's again, and bound from the start (the plane is up to
+            // date then, and nothing draws it again).
+            if list.take_title_state_lost() && !self.rebinding {
+                self.replay(list);
+                self.rebinding = true;
+                let bound = self.bind(list, p, compute);
+                self.rebinding = false;
+                return bound;
+            }
             if made.iter().any(|m| m.1 == u32::MAX) {
                 once!("a draw whose descriptor table found no free slots is dropped");
                 return false;
