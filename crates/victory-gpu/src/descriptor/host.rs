@@ -724,6 +724,13 @@ pub(crate) fn read_all(start: u64) {
     }
 }
 
+/// Whether [`Rule::Start`] spares the neighbours a view's head does not
+/// overlap (`VICTORY_DISJOINT_HEADS`, on unless `0`; `VICTORY_AB` can turn
+/// it while the title runs).
+fn disjoint_heads() -> bool {
+    crate::toggled!("VICTORY_DISJOINT_HEADS")
+}
+
 /// Title memory by the placed texture views that describe it: per span of
 /// memory (its start, its end at full size) the title slots holding a
 /// view of a texture that takes exactly that span. A console title need
@@ -776,7 +783,8 @@ pub(crate) enum Rule {
 }
 
 /// The first bytes of a placed texture that are its own under
-/// [`Rule::Start`]: the 4 KiB block its smallest levels share. (Of 129
+/// [`Rule::Start`]: the 4 KiB block its smallest levels share, or all of
+/// it if smaller ([`disjoint_heads`]). (Of 129
 /// pairs of overlapping neighbours in the listings of runs 188 and 189,
 /// none starts closer than 0x2000 to the one before it.)
 const HEAD: u64 = 4096;
@@ -822,11 +830,21 @@ impl Spans {
             return Vec::new();
         }
         let rule = self.rule;
+        // Of a view smaller than the block, only its own bytes are its head:
+        // small linear material tables lie a few hundred bytes apart in one
+        // page, and each made the others stale in turn (AntoninMichelq/
+        // VIctory-forkAMD 43ec6223, Xyzstk; issue 66 point 12: over 8,000
+        // such clashes by the town's first frame, over 16,000 by the boat
+        // mission's sea, runs 474-475).
+        // `VICTORY_DISJOINT_HEADS=0`: the whole block, as before.
+        let head_end = end.min(start.saturating_add(HEAD));
+        let disjoint_heads = disjoint_heads();
         // The spans the view cannot be there with.
         let clashing: Vec<u64> = match rule {
             Rule::Start => self
                 .by_start
                 .range(start.saturating_sub(HEAD - 1)..start.saturating_add(HEAD))
+                .filter(|&(at, span)| !disjoint_heads || (*at < head_end && start < span.0.min(at.saturating_add(HEAD))))
                 .map(|(at, _)| *at)
                 .collect(),
             Rule::Overlap | Rule::Never => self.overlapping(start, end),
@@ -7633,6 +7651,27 @@ void BY_FLOATS_OR_NOT(uint3 id : SV_DispatchThreadID) {
         // A draw makes a slot of the second texture: it is one of them.
         assert!(spans.note(9, b, b + 0x2c000, false).is_empty());
         assert_eq!(spans.by_slot.get(&9), Some(&b));
+    }
+
+    /// Small linear material tables of 256 bytes lie a few hundred bytes
+    /// apart in one page: they stay together, and only a view that overlaps
+    /// one's bytes makes it stale (AntoninMichelq/VIctory-forkAMD 43ec6223).
+    #[test]
+    fn small_linear_lookup_neighbours_stay() {
+        let mut spans = Spans::default();
+        let at = 0x1_0900u64;
+        for (slot, offset) in [(1, 0), (2, 0x400), (3, 0x800)] {
+            assert!(spans.note(slot, at + offset, at + offset + 0x100, true).is_empty());
+        }
+        assert_eq!(spans.by_slot.len(), 3);
+        // A second view of the middle table leaves both neighbours.
+        assert!(spans.note(4, at + 0x400, at + 0x500, false).is_empty());
+        assert_eq!(spans.by_slot.len(), 4);
+        // A real overlap still makes the old table and its views stale.
+        let mut stale = spans.note(5, at + 0x480, at + 0x680, true);
+        stale.sort_unstable();
+        assert_eq!(stale, [2, 4]);
+        assert!(spans.by_slot.contains_key(&1) && spans.by_slot.contains_key(&3));
     }
 
     /// A texture written where another starts replaces it: at the same
