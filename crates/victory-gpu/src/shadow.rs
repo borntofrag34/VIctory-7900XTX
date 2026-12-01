@@ -6335,6 +6335,14 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool, reach: u64) -> Op
         map.insert((start, len), shadow.clone());
         return Some(shadow);
     }
+    // `VICTORY_INPLACE_WINE=1`: what the card would read over the bus from a
+    // copy in the PC's memory it reads in place instead, no copy made.
+    if let Some(placed) = crate::inplace::wine::place_after_card(start, len) {
+        let shadow = Arc::new(Shadow::placed(placed, start, len, true));
+        note(&shadow);
+        map.insert((start, len), shadow.clone());
+        return Some(shadow);
+    }
     let (buffer, data) = host()?.shared_buffer(len)?;
     crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
     // With room for windows on the card (`window_card_most`): shaders get a

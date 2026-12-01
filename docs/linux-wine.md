@@ -2512,6 +2512,150 @@ gamescope 3.17) opened some 430 zenity windows within 30 s, then gamescope abort
 ("IWaitable hung up") and took the GNOME session with it. The kernel logged no card
 fault. Not needed: the title puts out 4K itself.
 
+### xmem's unified memory, and what of it works without a patched driver (issue #86, 2026-12-01)
+
+Runs 470-473 at the Lab's settings, town, Jason standing: lobomfz/VIctory-xmem (37bb30f9,
+Mesa and vkd3d-proton patched) 28.8 and 29.1 fps, 9.3 GB of the card, 20 GB of the PC's
+memory in use, 3.5 GB resident; this branch 34.2 and 42.1 fps, 14.2 GB, 28 GB, 16.1-16.4
+GB. Read in xmem's sources (`patches/mesa.patch`, `crates/victory-gpu/src/um.rs`,
+`um/{lazy,residency,cpu_reservation}.rs`):
+
+- **What the card reads in place there: all of the title's graphics memory.** RADV gets a
+  call of its own (`VK_STRUCTURE_TYPE_MEMORY_ALIAS_INFO_RADV` chained to
+  `vkMapMemory2`, `radv_um.h`): the title's pages are the driver's buffer objects, one
+  per 64 KiB page (`radv_amdgpu_um_pool_create`: `DRM_AMDGPU_GEM_CREATE` in GTT or VRAM,
+  `mmap` of each at the title's address with `MAP_FIXED`), and `vkAllocateMemory` from a
+  host pointer in the title's address space (`radv_amdgpu_um_mirror_create`, hooked into
+  `buffer_from_ptr`) gives a "mirror": a range of the card's addresses whose page tables
+  point at those same objects (`AMDGPU_VA_OP_REPLACE`), unmapped pages at a zero object.
+  The layer opens 2 GiB mirrors one after the other with `OpenExistingHeapFromAddress1`
+  (`um::mirror_piece`) and places every title buffer and window in them (`place_for`).
+- **What is still copied there: textures** (the version counts, "7,557 MiB read",
+  run 470) and the few ranges outside the mirrored stretches ("0 of 64 KiB or more left
+  to copies").
+- **Why its process has 3.5 GB resident: its title pages are not the process's memory**
+  to the kernel but GEM objects mapped into it (`MAP_SHARED` of the DRM file), which the
+  resident set leaves out, as it does our heaps in GTT. Its title memory is "7,905 MB in
+  RAM, 4,079 MB in VRAM" (run 470): the 20 GB the system uses holds it. **The real
+  difference is the copies**: ours are 10.6 GB (5,924 copies, run 471), of them 9.8 GB
+  windows outside buffers over 5.7 GB of title memory; xmem has none.
+- **Its residency** (`um/residency.rs`): a thread every 200 ms moves pages of 64 KiB
+  between GTT and VRAM (`PLACE`, through amdgpu's `GEM_OP_SET_PLACEMENT`): pages the card
+  read lately up (heat from every place a draw names an address), pages cold for 30 s or
+  touched by the CPU down; 4,080 MB of the title on the card at most. A page the CPU
+  touches while on the card is "retired" (made `PAGE_NOACCESS`, its fault moves it down):
+  write-combined VRAM read by the CPU is slow.
+- **What needs the patched driver**: all of the above. Aliasing a buffer object at an
+  address of the process's choice, a GPU range made of other objects' pages, moving one
+  page between VRAM and GTT, are not in Vulkan nor in vkd3d-proton. **What needs none**:
+  `OpenExistingHeapFromAddress1` on private memory, which stock vkd3d-proton 3.2 makes a
+  `VK_EXT_external_memory_host` import (`d3d12_device_OpenExistingHeapFromAddress1` in
+  `device.c` → `vkd3d_import_host_memory` in `memory.c`) and stock RADV an amdgpu userptr
+  (`radv_amdgpu_winsys_bo_from_ptr`, `minImportedHostPointerAlignment` 4096). Limits:
+  the heap is a custom heap in the PC's memory (write-back, L0), buffers only
+  (`ALLOW_ONLY_BUFFERS`; placed buffers need `ALLOW_CROSS_ADAPTER`), 64 KiB aligned; the
+  memory must be one anonymous private mapping to the kernel (a view of a section, or
+  `wine_map`'s `mmap` of a section's file, is refused by amdgpu and vkd3d-proton then
+  gives the heap memory of its own with only a `warn` line: the card reads zeros,
+  renderer patch 1's black frames above); while the heap stands the pages must stay
+  committed and writable (a read-only page and every submission is refused). Nothing
+  moves to VRAM: the card reads such memory over the bus.
+
+Where our memory is (run 471, the log's memory lines at 230 s; run 473 alike):
+
+| | Where | MB | Line |
+|---|---|---|---|
+| Windows outside buffers (2,193) | ~4,000 in VRAM the CPU maps (`VICTORY_WINDOWS_BAR_MB=4096`), the rest GTT | 9,760 | "host copies of title memory", "memory, windows" |
+| Title buffers' copies (3,731) | card side in VRAM (`VICTORY_CARD_BUFFERS_MIN_KB=64`), CPU side GTT | ~890 | same, less the windows |
+| Host textures (28,377) | VRAM | 6,135 | "host textures" |
+| Texture blocks | VRAM, 1,407 free | 4,864 | "memory in blocks" |
+| Our own heap (Rust) | RAM | 3,775 | "our own allocations" |
+| Lists' scratch, staging | GTT | 172 + 108 | "what holds it", "staging of textures" |
+| Shader containers, translations | RAM | 436 | "memory kept beside" |
+| The card in use | | 14,470 | "video memory as the system counts it" |
+| The PC's memory shared with the card in use | GTT | 8,362 | same |
+| Private bytes / working set of the process | | 7,602 / 16,735 | "memory: ... private" |
+
+The working set (16.7 GB) is mostly the title's own memory, committed private blocks
+(1.1, 2.2, 1.7 GB, `XMemVirtualAlloc`) and its physical pages (`wine_map`, which the
+kernel counts as shared file pages), with our 3.8 GB heap; our GTT copies count in the
+system's 28 GB but not in the resident set. No counter was missing for this split; one
+is for what follows (how much of the windows' memory is private, whole, and could be
+opened): `VICTORY_INPLACE_PROBE=1`'s census, at 30 and 150 s, says it ("census, windows
+outside buffers", by kind). The copy lines of run 471 show the most copied windows in
+both kinds: 39 MB a frame from the 24 GB reservation of physical pages and 46 MB from
+the 3.7 GB one (`kind 0x2000`: views, not openable), 34 MB from the 2.2 GB private block
+(`0x203000`: openable).
+
+What was weighed:
+
+- **`OpenExistingHeapFromAddress1` on the title's private memory** (taken, below): the
+  windows over it are no copy any more. Gain: their GTT copies (up to ~5.7 GB of the 8.4
+  GB shared with the card, by the share the census gives) and their refreshes and write
+  watch askings. Cost: nothing the card reads moves (level 1); the kernel validates
+  userptr memory at each submission (measured by the unit test below). Risk: what the
+  card reads is what the title's CPU has there at the time the card reads it, where a
+  copy was taken when the submission was prepared: with `VICTORY_LATE_WAIT=1` (on) the
+  title may write a window a submission in the air still reads. The console shares its
+  memory the same way, so the title does not write what its own frame in flight reads;
+  our submissions in the air are not more than its own ("0.0 flights each time" in the
+  settle line). To be seen in the picture.
+- **Letting go of copies that serve nothing**: none found. The sweep lets go of idle
+  windows (`let_go_idle`, 0 let go in runs 471/473: all were used within 30 s), the
+  texture copies of unmapped memory are 252 MB (estimate line), the copies the sweep
+  never lets go are render targets (2,657 MB, written by the card). What can shrink is
+  the double counting of the windows (9.8 GB over 5.7 GB of title memory):
+  `VICTORY_WINDOW_KB=1024` and `VICTORY_WINDOW_TAILS=1` exist for it, not measured in
+  town.
+- **xmem's residency for `VICTORY_CARD_BUFFERS_MIN_KB`**: the title buffers' card sides
+  are 0.9 GB; choosing among them by heat would save little of the card's 14.2 GB. The
+  textures (11 GB with their blocks) are where the card's memory goes, and they are
+  copies the card needs in its tiled layout: nothing to read in place.
+
+#### `VICTORY_INPLACE_WINE` (off by default)
+
+`crates/victory-gpu/src/inplace/wine.rs`. Under Wine only. `1`: a window that finds no
+room in the card's memory the CPU maps, and so would be a copy in GTT, is placed in a heap
+opened on the title's private memory where the title has it; `2`: every window that can
+be, before the card's memory is tried. One heap per private run of a title allocation
+(stage 1 of `VICTORY_INPLACE`, written for Windows, opens one per window: some two
+thousand userptrs in town), the first one read back by the card (`heap_shows`): zeros,
+and the switch turns off for the run. View memory and port 1's pages at home are turned
+down. A title `VirtualFree` there lets the heaps go first. Log line every 10 s:
+"VICTORY_INPLACE_WINE: N stretches ... opened as heaps (MB); windows in place now ...".
+With it off nothing is called (the A/B guard `level() != 1`).
+
+The unit test `card_title_memory_opened_where_it_is_reads_writes_and_costs`
+(`inplace.rs`, on the card under Wine, `VICTORY_TEST_CARD_INPLACE=1`): the card reads
+the memory's bytes and the CPU's later writes, its writes land at the title's address,
+the write watch still sees the CPU's writes there, a view's heap is told by what the
+card reads; it prints a submission's time with 0 to 2 GiB opened and
+`ResetWriteWatch`'s time with and without a heap on the pages.
+
+**Measurement, not done** (no game run in this session). With `play-lab.sh`, the
+diagnostics build of this branch, the same save and walk as runs 458/471 (town:
+`~/Games/victory-data-<run>` from `gapfels-data.sh`; boat: our own save), runs by turns,
+each 330 s, `measure.py <name> --seconds 330 --from 140`:
+
+1. Census first (one run, town): `VICTORY_INPLACE_PROBE=1`, read "census, windows outside
+   buffers" at 30 and 150 s: how many MB of the windows are "private, committed whole".
+   Below 1 GB the switch cannot gain much; stop there.
+2. Town, 4 runs: base, `VICTORY_INPLACE_WINE=1`, base, `=1`. Then 2 runs with `=2`. Read
+   from each log at 230 s: "VICTORY_INPLACE_WINE:" (stretches, MB, windows in place, off
+   for the run must be false, `card_reads_it=Some(true)` on the first heap); "memory: ...
+   private ... host copies of title memory" (copies MB down by about the windows in
+   place); "video memory as the system counts it" (the PC's shared with the card in use:
+   down; the card's own: flat at 1, down at 2); MangoHud's RAM and the process RSS;
+   frame-stats from 140 s and the "preparing per frame" line (write watch askings,
+   refreshes). Criteria: RAM (system) and GTT down by 1 GB or more, the card's memory
+   not up, frame time within ±0.3 ms of base's (two runs a side, by turns), no "no
+   buffer placed", no device lost, nothing in `dmesg` (amdgpu userptr errors: "failed
+   to get user pages").
+3. Boat, picture: 6 runs a side by turns (base, `=1`), `VICTORY_CAPTURE_WORLD=1`, the
+   close-up at 228 s as in issue #77; also watch the interface and moving geometry for
+   tearing or stale frames (the risk above). Compare rates of wrong decorations, not one
+   run.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

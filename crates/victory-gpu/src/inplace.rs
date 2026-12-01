@@ -35,6 +35,8 @@
 //!   `VirtualProtect` fail with error 87), nor unmap a view in it. Pages
 //!   outside the opened part are free to change.
 
+pub(crate) mod wine;
+
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -132,6 +134,9 @@ pub(crate) fn place_part(device: &ID3D12Device, start: u64, len: u64) -> Result<
 /// buffers or a title buffer, if [`level`] asks for it and the memory can
 /// be opened; `None` leaves the caller to make a copy, as before.
 pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
+    if window && wine::level() >= 2 {
+        return wine::place_for(start, len);
+    }
     if level() < if window { 1 } else { 2 } {
         return None;
     }
@@ -189,6 +194,8 @@ pub(crate) fn gone(window: bool, bytes: u64) {
 pub fn title_memory_freeing(at: usize, len: usize) {
     // Renderer port 1's regions there: no longer what the title shows.
     crate::port::forget(at, len);
+    // `VICTORY_INPLACE_WINE`'s heaps there.
+    wine::forget(at, len);
     if STATS[0].load(Ordering::Relaxed) + STATS[2].load(Ordering::Relaxed) == 0 {
         return;
     }
@@ -963,6 +970,29 @@ impl Rig {
         self.run(|list| unsafe { list.CopyBufferRegion(resource, offset, &up, 0, bytes.len() as u64) })
     }
 
+    /// Milliseconds a submission takes from `ExecuteCommandLists` to its
+    /// fence, for a list that copies `bytes` of `from` to `to`: the median of
+    /// `n`. What the host and the kernel add per submission for the memory
+    /// the process has opened as heaps shows here.
+    #[cfg(test)]
+    pub(crate) fn submit_ms(&mut self, to: &ID3D12Resource, from: &ID3D12Resource, bytes: u64, n: usize) -> windows::core::Result<f64> {
+        let mut times = Vec::with_capacity(n);
+        for _ in 0..n {
+            let started = std::time::Instant::now();
+            // SAFETY: two live buffers of `bytes` bytes or more.
+            self.run(|list| unsafe { list.CopyBufferRegion(to, 0, from, 0, bytes) })?;
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        times.sort_by(f64::total_cmp);
+        Ok(times[times.len() / 2])
+    }
+
+    /// A buffer of `size` bytes in the card's own memory, for [`Self::submit_ms`].
+    #[cfg(test)]
+    pub(crate) fn card_buffer(&self, size: u64) -> windows::core::Result<ID3D12Resource> {
+        self.committed(D3D12_HEAP_TYPE_DEFAULT, size, D3D12_RESOURCE_STATE_COMMON)
+    }
+
     /// A compute shader stores, through a root unordered-access view at
     /// `gpu`, the sum of the buffer's first two words in its third.
     fn shade(&mut self, gpu: u64) -> windows::core::Result<()> {
@@ -1466,9 +1496,10 @@ fn real_part(spans: &[(u64, u64, bool)]) -> Vec<String> {
 /// census (on a thread of its own: it asks Windows about every copy) 30
 /// and 150 seconds later.
 pub(crate) fn tick() {
-    if level() > 0 {
+    if level() > 0 || wine::level() > 0 {
         say();
     }
+    wine::say();
     if probe_level() == 0 {
         return;
     }
@@ -1723,6 +1754,149 @@ pub(crate) mod tests {
             assert!(text.contains("census,   view memory, one run of a section (one placed buffer): 1 of"), "{text}");
             views_gone(view as usize, 3 * K64);
             mem::VirtualFree(base as *mut c_void, 0, mem::MEM_RELEASE);
+        }
+    }
+
+    /// Issue #86, on the card under Wine (vkd3d-proton, RADV; nothing is
+    /// tried elsewhere, nor without `VICTORY_TEST_CARD_INPLACE=1`, as it
+    /// takes the card for some seconds and pins up to 2 GiB of the PC's
+    /// memory). What the windows of title memory would be in place: title
+    /// memory as `xmem` makes it (private, committed whole, write-watched),
+    /// opened where it is with `OpenExistingHeapFromAddress1`, which
+    /// vkd3d-proton makes a `VK_EXT_external_memory_host` import and RADV an
+    /// amdgpu userptr.
+    ///
+    /// Asserted: the card reads the memory's bytes, also those the CPU
+    /// writes afterwards with no call in between, and its writes land at the
+    /// title's address; the write watch still sees the CPU's writes there;
+    /// memory a heap cannot be opened on in fact (a view of a section) is
+    /// told by what the card reads there, not taken for title memory.
+    ///
+    /// Measured, printed with `--nocapture`: a submission's time with 0,
+    /// 256, 1024 and 2048 MiB opened (the kernel validates userptr memory at
+    /// every submission), and `ResetWriteWatch` of 256 MiB with and without
+    /// a heap on it (under Proton the write watch is userfaultfd
+    /// write-protect, and amdgpu holds an MMU notifier on userptr memory:
+    /// a reset may wait for the card).
+    #[test]
+    fn card_title_memory_opened_where_it_is_reads_writes_and_costs() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        if !crate::pipeline::on_wine() || std::env::var_os("VICTORY_TEST_CARD_INPLACE").is_none_or(|v| v != "1") {
+            return;
+        }
+        let _turn = crate::indirect::tests::warp_turn();
+        let mut device: Option<ID3D12Device> = None;
+        // SAFETY: plain device creation on the default adapter.
+        let made = unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) };
+        let Some(device) = device.filter(|_| made.is_ok()) else {
+            eprintln!("issue 86: not tried, no device");
+            return;
+        };
+        let mut rig = Rig::new(&device).unwrap();
+        const MIB: usize = 1 << 20;
+        let alloc = |bytes: usize| -> *mut u8 {
+            // SAFETY: plain allocation, as `xmem` makes the title's private memory.
+            let at = unsafe { mem::VirtualAlloc(std::ptr::null(), bytes, mem::MEM_RESERVE | mem::MEM_COMMIT | MEM_WRITE_WATCH, mem::PAGE_READWRITE) }.cast::<u8>();
+            assert!(!at.is_null(), "no memory of {} MiB", bytes / MIB);
+            // Touched, as the title's pages are by the time a window is asked for.
+            for page in (0..bytes).step_by(4096) {
+                // SAFETY: inside the allocation.
+                unsafe { at.add(page).write((page >> 12) as u8) };
+            }
+            at
+        };
+        // SAFETY (the rest): memory, heaps and buffers of the test's own;
+        // every address used lies in them, and the heaps go before the memory.
+        unsafe {
+            // 1. Reads and writes, at an offset that is not on a 64 KiB line.
+            let bytes = 8 * K64;
+            let base = alloc(bytes);
+            let start = base as u64 + K64 as u64 + 0x1230;
+            let len = 2 * K64 as u64 + 5;
+            let placed = place_part(&device, start, len).unwrap_or_else(|e| panic!("not opened: {e:?}"));
+            fill(start as *mut u8, len as usize, 9);
+            let got = rig.fetch(&placed.buffer, placed.bias, len as usize).unwrap();
+            assert!(same(start as *const u8, &got), "the card reads the title's bytes (zeros: vkd3d-proton gave the heap memory of its own)");
+            fill(start as *mut u8, len as usize, 99);
+            let got = rig.fetch(&placed.buffer, placed.bias, len as usize).unwrap();
+            assert!(same(start as *const u8, &got), "and those the CPU wrote afterwards, with no call");
+            mem::ResetWriteWatch(base.cast(), bytes);
+            rig.store(&placed.buffer, placed.bias + 64, &[0xc3; 256]).unwrap();
+            assert!(same((start + 64) as *const u8, &[0xc3; 256]), "the card's write is at the title's address");
+            (start as *mut u8).add(8192).write(1);
+            let (mut found, mut count, mut granularity) = ([0usize; 64], 64usize, 0u32);
+            let asked = mem::GetWriteWatch(0, base.cast(), bytes, found.as_mut_ptr().cast(), &mut count, &mut granularity) == 0;
+            let page = (start as usize + 8192) & !4095;
+            assert!(asked && found[..count].contains(&page), "the write watch sees the CPU's write in opened memory");
+            eprintln!(
+                "issue 86: write watch after the card's write of 256 bytes: {} pages seen ({} the CPU's own)",
+                count,
+                found[..count].iter().filter(|&&p| p == page).count()
+            );
+            drop(placed);
+
+            // 2. A view of a section: the heap opens but is not the view's
+            // memory to the card under Wine; `heap_shows` tells it.
+            let invalid = windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+            let section = mem::CreateFileMappingW(invalid, std::ptr::null(), mem::PAGE_READWRITE | mem::SEC_COMMIT, 0, K64 as u32, std::ptr::null());
+            let view = mem::MapViewOfFile(section, mem::FILE_MAP_WRITE, 0, 0, K64).Value.cast::<u8>();
+            assert!(!view.is_null());
+            fill(view, K64, 5);
+            let shows = open(&device, From::Part(view as usize, K64)).ok().and_then(|heap| heap_shows(&device, &heap, view as usize, K64));
+            eprintln!("issue 86: a heap opened on a view of a section shows the view to the card: {shows:?}");
+            assert_ne!(shows, None, "the card's reading of a view's heap can be told");
+            mem::UnmapViewOfFile(mem::MEMORY_MAPPED_VIEW_ADDRESS { Value: view.cast() });
+            windows_sys::Win32::Foundation::CloseHandle(section);
+
+            // 3. What a submission costs with memory opened.
+            let to = rig.card_buffer(K64 as u64).unwrap();
+            let from = rig.card_buffer(K64 as u64).unwrap();
+            let base_ms = rig.submit_ms(&to, &from, K64 as u64, 40).unwrap();
+            eprintln!("issue 86: a submission with nothing opened: {base_ms:.3} ms");
+            let mut opened: Vec<(*mut u8, usize, ID3D12Heap)> = Vec::new();
+            let mut total = 0;
+            for mib in [256usize, 768, 1024] {
+                let memory = alloc(mib * MIB);
+                let took = std::time::Instant::now();
+                let heap = open(&device, From::Part(memory as usize, mib * MIB)).unwrap();
+                let open_ms = took.elapsed().as_secs_f64() * 1000.0;
+                // Placed and read once, so the heap is in the submissions' lists.
+                let buffer = place(&device, &heap, 0, K64 as u64).unwrap();
+                let shows = heap_shows(&device, &heap, memory as usize, mib * MIB);
+                total += mib;
+                let ms = rig.submit_ms(&to, &buffer, K64 as u64, 40).unwrap();
+                eprintln!(
+                    "issue 86: {total} MiB opened ({mib} MiB more in {open_ms:.1} ms, the card reads them: {shows:?}): a submission {ms:.3} ms ({:+.3})",
+                    ms - base_ms
+                );
+                assert_eq!(shows, Some(true), "the card reads the opened memory");
+                opened.push((memory, mib * MIB, heap));
+            }
+            let ms = rig.submit_ms(&to, &from, K64 as u64, 40).unwrap();
+            eprintln!("issue 86: {total} MiB opened, a submission naming none of it: {ms:.3} ms ({:+.3})", ms - base_ms);
+
+            // 4. Resetting the write watch of 256 MiB, with a heap on it and
+            // without.
+            let (memory, size, _) = &opened[0];
+            let reset = |at: *mut u8, len: usize| {
+                for page in (0..len).step_by(4096) {
+                    at.add(page).write(7);
+                }
+                let took = std::time::Instant::now();
+                mem::ResetWriteWatch(at.cast(), len);
+                took.elapsed().as_secs_f64() * 1000.0
+            };
+            let with = reset(*memory, *size);
+            let plain = alloc(*size);
+            let without = reset(plain, *size);
+            eprintln!("issue 86: ResetWriteWatch of {} MiB all written: {with:.1} ms with a heap on it, {without:.1} ms without", size / MIB);
+            mem::VirtualFree(plain.cast(), 0, mem::MEM_RELEASE);
+            for (memory, _, heap) in opened.drain(..) {
+                drop(heap);
+                rig.submit_ms(&to, &from, K64 as u64, 1).unwrap();
+                mem::VirtualFree(memory.cast(), 0, mem::MEM_RELEASE);
+            }
+            mem::VirtualFree(base.cast(), 0, mem::MEM_RELEASE);
         }
     }
 }
