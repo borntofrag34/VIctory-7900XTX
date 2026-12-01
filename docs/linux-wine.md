@@ -1251,6 +1251,44 @@ Town, `VICTORY_AB=10,VICTORY_GUARD_TELLS,VICTORY_PARTIAL_WRITTEN`, both orders (
 pictures in matched close-ups. Unit tests under Wine: the ported ones pass; `watch` tests that share
 counters fail by order the same on linux-wine.
 
+### Render targets the title's CPU reads; the rest of issue #66 counted first (runs 474-483, 2026-12-01)
+
+**Pools pushed the player out.** Run 477 (Gapfels' save, a build without the port: the issue #60 worktree): Jason swims
+normally in the sea but slides to the far end of a pool as soon as he enters it. The title's water
+reads a 256x256 R8_UNORM render target around the player on the CPU, and only textures written
+through unordered access were copied back into title memory ([`texback`](../crates/victory-gpu/src/texback.rs)).
+Now a draw into a target, or a clear of one, asks for the copy-back too (`HostList::target_written`),
+for the kinds of `VICTORY_TEXTURE_BACK`, whose default gains `256x256f61`, `64x64f50`, `2048x128f62`,
+`4096x64f62`, `4096x64f57` (trustno1-coder/VIctory-NVIDIA PR 4674). Run 478, same save at the pool:
+he walks in and swims. `VICTORY_TEXTURE_BACK_TARGETS=0` (A/B-able): not targets, as before.
+Cost in town, `VICTORY_AB=10` both orders, `ab-fit.py` on draws: +0.07 ms (se 0.25, run 479), -0.20 ms
+(se 0.31, run 480). It copies the ocean's 256x256 R32_FLOAT targets too (about 230,000 read-backs in a
+300 s town run, 64 KiB each in title memory); no cost shows. Boat close-ups: run 475 (with it) as 470.
+
+**Disjoint small views no longer make each other stale** (`VICTORY_DISJOINT_HEADS`, on, `=0` as
+before, A/B-able; AntoninMichelq/VIctory-forkAMD 43ec6223). Under the start rule a view made stale
+every span starting within 4 KiB of it, though their bytes did not meet: a log line counted over
+8,000 such clashes by the town's first frame (run 474) and over 16,000 in the boat mission (475).
+Now the clash needs the heads to overlap (`min(end, start + 4 KiB)`). Cost in town: +0.30 ms (se 0.26,
+run 479), -0.13 ms (se 0.31, run 480). One boat run with it (483) showed a dark spot on Jason's
+T-shirt in the close-up; a series by turns, 6 runs a side (484-495, `=0` even, `=1` odd), showed none
+on either side. Oddities seen once a side, not tied to the switch (as #77): no beard in 484 (`=0`), a
+glossy cap in 486 (`=0`), shiny skin in 495 (`=1`, see #80).
+
+**Counted, nothing to port** (a log line each, a town run 474 and a boat run 475, both from the
+title's start): footprints asked with a base off 512 or for the packed formats 68/69 (VIctory-NVIDIA
+PR 2411): 0; views of a typed texture in the other half of its sRGB pair (PR 4382): 0, and the host
+casts fully typed formats (`host format casts casting_fully_typed=true`, logged at start); copies
+and read-backs naming a sub-resource of a texture whose host copy starts at a level further down
+(PR 4126): 0.
+
+**`VICTORY_ROOT_REACH_KB`** (LloydNicholson 58f730b7): 256 (run 481) 26.8 ms a frame, 7,133 draws;
+2048 (run 482) 26.4 ms, 6,536 draws. No cost seen, no defect here that 2048 fixes: left at 256.
+
+**Late-changed textures** (`VICTORY_PAINTED_EVERY`, VIctory-NVIDIA PR 1573/4643): the 200 lines "a
+texture picked by index changed after its upload" are still all logged, 120-140 s into each town
+run (474, 479-482), as after points 1-7. Not ported yet.
+
 ### Crashes and races from other Linux AMD lines (issue #65, runs 461-464)
 
 Ported, each in its own commit (point 1, pool blocks retired, came earlier as pull request 71):
