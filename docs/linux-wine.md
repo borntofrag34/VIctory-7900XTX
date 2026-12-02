@@ -2865,6 +2865,27 @@ resolves (`VICTORY_AMBIENT_REFLECT`, avatarmanz #314, VIctory-NVIDIA 52852f7d, a
 620b0af), see-through surfaces held after `CS_DeferredFallbacksAlpha_SkyProbe` (zocram4cc
 d4a209f), `VICTORY_REFLECT_SKYLIT` (ReTerryDavis 2e6f4c5).
 
+### Black skin and black walls after each cut of the pool scene: the texture room line (runs 622-629, 2026-12-02)
+
+In the boat save's pool scene (after Lucia's interview), a seated blonde and the man beside her
+in the water went black for 3 to 6 frames a few frames after each cut, and the house walls
+behind the bar black then green. Every run (619, 622-626), at 60 and 30 fps, with or without
+the reflections stand-in.
+
+Followed back with `victory replay` in two recordings (run 622 armed on the black frame, run
+627 on a good one, `tools/arm-at-shot.py`): the skin's G-buffer draw writes base colour 0,0,0.
+Its pixel shader picks its textures by index from the material; of the black frame's eight
+slots, one (a 64x128 BC7 texture, material word 7) was a null view of our own (format 28,
+`null_like`), where the good frame's has its texture. The log says why: the whole scene ran
+with the card "full" by our line, `no room for new ones` (budget 15,351 MB, in use 13,800 to
+13,900 MB: 90 % is 13,816), and a new texture picked by index is then refused and its slot
+left null until there is room.
+
+`VICTORY_TEXTURE_ROOM_PERCENT=97` (`play-1080p.sh`): none refused, the blonde, the man and the
+walls right in every frame of both shots (run 628 at 60 fps, run 629 at 30 fps), the card's
+memory in use the same at the end (13,931 MB). The bar's purple lamps and the plant behind
+the counsellor were not looked at.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
