@@ -1283,7 +1283,8 @@ and read-backs naming a sub-resource of a texture whose host copy starts at a le
 (PR 4126): 0.
 
 **`VICTORY_ROOT_REACH_KB`** (LloydNicholson 58f730b7): 256 (run 481) 26.8 ms a frame, 7,133 draws;
-2048 (run 482) 26.4 ms, 6,536 draws. No cost seen, no defect here that 2048 fixes: left at 256.
+2048 (run 482) 26.4 ms, 6,536 draws. No cost seen, no defect here that 2048 fixes: left at 256
+(2048 since issue #80, below).
 
 **Late-changed textures** (`VICTORY_PAINTED_EVERY`, VIctory-NVIDIA PR 1573/4643): the 200 lines "a
 texture picked by index changed after its upload" are still all logged, 120-140 s into each town
@@ -2796,6 +2797,48 @@ processor-side again, and the issue puts them after #66, still open.
 No amdgpu ring timeout or reset over runs 548-555. Unit tests: `host::pace` (3) and `ab` pass under
 Wine; the whole suite was not run. Not tried: the boat with `VICTORY_WAIT_RESIDENT=0`; the pace's
 latency; a camera turn for the cache.
+
+### Plastic skin on a whole group of characters: mesh root views cut at a 4 MiB line (issue #80, runs 575-609, 2026-12-02)
+
+What was seen: in the opening cutscenes (boat save: Lucia's arrest, the diner with the baby, the
+counsellor's office), the skin of a whole group of characters came out flat, pale and glossy, with
+hard white highlights, for the whole run: either all the women (the policewoman, Lucia, the
+counsellor, the baby) or all the men (the male cop, the man in the pink shirt), never one character
+alone. It was decided at load: about one load in two with `VICTORY_TEXTURE_NO_WAIT=1` (runs 576-590:
+4 of 6 on the branch itself), about one in twelve without it (`120709ea9` took it out of `play.ps1`).
+
+How it was found: a frame of the diner recorded in a run with the men shiny (591) and in one with
+everyone matte (593), then followed back from a pixel of the man's forehead with `victory replay`
+(`--pixel`, `--split`, `--slots`, `--watch`, and the shaders disassembled with DXC):
+
+- The same pixel shader (`6695d7f5e3f6d351`) writes another base colour: `[d9,af,97]`, beige and
+  even, against `[97,68,53]`.
+- Its textures are byte for byte the same in both runs (the face's own three and the three shared
+  by the group, levels 0 and 4), and so are its material's 64 words.
+- Its texture coordinates come from the mesh shader (`eb5181f8d44e2e2d`), which reads every vertex
+  stream from one root shader resource view (bound as a one-view table, `draw.rs`
+  `root_srv_table`); the coordinates lie 610,972 bytes past the view's address.
+- A root view has no length: the host's raw view went from its address to the end of the title
+  memory's 4 MiB cell (`shadow::find_root`). With `VICTORY_ROOT_REACH_KB` at 256, only an address
+  less than 256 KiB from the cell's end got a window over the line. In run 591 the mesh began 448 KiB
+  below the line (cell offset `0x390000`): no bridge, its coordinates read zeros, the face sampled one
+  texel of its textures, flat colour and flat normal. In run 593 it began at `0x190000`, 2.5 MB of view.
+
+Where the title puts its meshes is decided at load, one block for a group of characters: hence the
+whole group, the whole run, and the odds that change with how loading went (`NO_WAIT`).
+
+**`VICTORY_ROOT_REACH_KB` is now 2048 by default** (`=256` as before, `=0`: to the cell's end).
+The face's mesh block reaches 790 KiB plus its last stream: 2048 covers it from anywhere in a cell.
+With `VICTORY_TEXTURE_NO_WAIT=1`, everyone matte at 4096 in runs 597-602 (6 of 6) and at 2048 in runs
+606-609 (4 of 4), against 4 of 6 shiny without. Cost in town: 4096 grew the windows outside buffers
+from 8.9 to 14.2 GB (runs 603, 604) and was left; 2048 holds 8.4 GB (run 605), and its frame time was
+already measured with no cost (runs 481-482: 26.4 against 26.8 ms; 603-605 ran with load 7-18 from
+other work, their frame times not judged).
+
+Tried before the cause was found, none of them a fix, none kept: the decoration bake's buffer
+sources brought up first (fxceless `b3d49db3`, runs 577-578), a texture read through the kernel
+during a remap looked at again by the next pass (579-587), a census of stale textures (588-590),
+the bake's texture sources waiting for remaps (594).
 
 ## Tools
 

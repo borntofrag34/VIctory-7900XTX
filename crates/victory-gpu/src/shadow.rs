@@ -5944,12 +5944,22 @@ pub(crate) fn find_root(address: u64) -> Option<Arc<Shadow>> {
     lookup_reaching(address, 1, false, root_reach())
 }
 
-/// `VICTORY_ROOT_REACH_KB=<n>` in bytes (256 unset; whole 64 KiB, at most
+/// `VICTORY_ROOT_REACH_KB=<n>` in bytes (2048 unset; whole 64 KiB, at most
 /// the cell; 0: to the cell's end and zeros past it, as before).
+///
+/// 2048: a character's mesh is a root view that reads its vertex streams
+/// from one base address, the texture coordinates over 600 KiB past it. At
+/// 256, a mesh that began 448 KiB below a 4 MiB line got a view to the line
+/// and no bridge: its texture coordinates read zeros, the face sampled one
+/// texel of its textures, and the skin came out flat, pale and glossy. Where
+/// the title puts its meshes is decided at load, for a whole group of
+/// characters at once (all the men, or all the women), for the whole run:
+/// in about one load in two with `VICTORY_TEXTURE_NO_WAIT=1`, one in twelve
+/// without (issue #80; capture of run 591, runs 597-602).
 fn root_reach() -> u64 {
     static REACH: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *REACH.get_or_init(|| {
-        let kb = std::env::var("VICTORY_ROOT_REACH_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(256);
+        let kb = std::env::var("VICTORY_ROOT_REACH_KB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(2048);
         if kb == 0 { 0 } else { (kb.min(4096) << 10).next_multiple_of(64 << 10) }
     })
 }
