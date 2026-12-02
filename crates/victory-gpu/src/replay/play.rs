@@ -2035,6 +2035,11 @@ impl Player {
             .filter(|p| {
                 let hashes = self.hashes(p);
                 o.skip_shaders.iter().any(|s| {
+                    // `pso:<id>`: a pipeline by its id, as `--flow` names it
+                    // (ours are unnamed).
+                    if let Some(id) = s.strip_prefix("pso:") {
+                        return id.parse() == Ok(p.id);
+                    }
                     !s.is_empty()
                         && (p.name.contains(s.as_str())
                             || hashes.iter().any(|h| h.contains(s.as_str())))
