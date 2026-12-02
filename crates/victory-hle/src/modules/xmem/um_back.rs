@@ -24,11 +24,8 @@ pub(super) const CELL: usize = victory_gpu::um::CELL;
 
 /// Committed memory the title asks for at an address of our choice, read-write,
 /// of whole 4 KiB pages and 64 KiB at least: what [`back`] takes.
-/// Not 32-bit memory: it lies below the driver's title space
-/// (`victory_gpu::um::SPACE` starts at 4 GiB).
-pub(super) fn backs(base: *mut c_void, size: usize, kind: u32, flags: u64, protect: u32, placeholder: bool) -> bool {
+pub(super) fn backs(base: *mut c_void, size: usize, kind: u32, protect: u32, placeholder: bool) -> bool {
     on() && !placeholder
-        && flags & super::ADDRESS_32BIT == 0
         && base.is_null()
         && kind & MEM_COMMIT != 0
         && kind & MEM_RESERVE_PLACEHOLDER == 0

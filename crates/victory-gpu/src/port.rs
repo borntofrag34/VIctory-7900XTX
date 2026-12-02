@@ -75,7 +75,16 @@ const MOST: u64 = 512 << 20;
 pub(crate) fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // Read once, here: the switch of renderer port #1.
-    *ON.get_or_init(|| std::env::var("VICTORY_PORT_CONSTANTS").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| {
+        let asked = std::env::var("VICTORY_PORT_CONSTANTS").is_ok_and(|v| v.trim() == "1");
+        // `VICTORY_UM=1`: the 32-bit heap is the card driver's own, in its
+        // mirror; a heap of ours opened on it would be made a mirror too.
+        if asked && crate::um::wanted() {
+            tracing::info!("renderer port 1 stands aside: VICTORY_UM=1 has the title's 32-bit heap in the card driver's memory");
+            return false;
+        }
+        asked
+    })
 }
 
 /// A stretch of title memory opened as a heap through a view of ours.

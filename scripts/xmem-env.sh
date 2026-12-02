@@ -41,6 +41,9 @@ if [[ ! -f "$sys32/d3dcompiler_47.dll" ]] && [[ -f "$HOME/Games/victory-proton/d
 fi
 export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd"
 export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-$DEPS/mesa-cache}"
+# The patched vkd3d-proton's own pipeline cache (scripts/play.sh keeps it if set).
+export VKD3D_SHADER_CACHE_PATH="${VKD3D_SHADER_CACHE_PATH:-$DEPS/vkd3d-cache}"
+mkdir -p "$VKD3D_SHADER_CACHE_PATH"
 export RADV_LAZY_L2_WRITEBACK="${RADV_LAZY_L2_WRITEBACK:-1}"
 echo "patched RADV ($icd), patched vkd3d-proton, prefix $WINEPREFIX"
 exec "$@"

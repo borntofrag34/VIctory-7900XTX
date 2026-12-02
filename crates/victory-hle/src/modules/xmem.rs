@@ -137,7 +137,7 @@ pub extern "system" fn XMemVirtualAlloc(
     }
     // `VICTORY_UM=1` (issue #86): committed private memory becomes the card
     // driver's own; it is shown in whole cells (`victory_gpu::um::CELL`).
-    let backed = um_back::backs(base, size, kind, flags, protect, placeholder);
+    let backed = um_back::backs(base, size, kind, protect, placeholder);
     let asked_size = size;
     let size = if backed { size.next_multiple_of(um_back::CELL) } else { size };
     if backed {
@@ -1501,7 +1501,10 @@ pub(crate) fn lift_thread() {
 /// Renderer port 1 (`VICTORY_PORT_CONSTANTS=1`; the GPU side's half is
 /// `victory_gpu`'s `port`): read here for xmem's part, [`arrange`].
 fn port_on() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var("VICTORY_PORT_CONSTANTS").is_ok_and(|v| v.trim() == "1"));
+    // (`VICTORY_UM=1`: renderer port 1 stands aside, the 32-bit heap is the
+    // card driver's, as on the GPU side's `port::on`.)
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var("VICTORY_PORT_CONSTANTS").is_ok_and(|v| v.trim() == "1") && !victory_gpu::um::wanted());
     *ON
 }
 
