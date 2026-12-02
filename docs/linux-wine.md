@@ -2856,8 +2856,8 @@ object is there in every phase off where its shot comes (frames 1953, 2017, 3161
 4241, 4305) and in none on (3609, 4177: the same shots, the object as dark as the wall).
 On, those dispatches take the light around (without a depth: 400-700 every 10 s against
 200-300). The boat cutscene that follows, on: water and glass as off, no dark patch; the
-boat stands still there, so the moving boat's wake (9f6fb77's case) was not seen.
-`play-1080p.sh` sets it. The counsellor's glasses were not white in this run either way
+boat stands still there; in run 611 (on, no turns) Carlos then drove the boat himself:
+no dark patch in its wake (9f6fb77's case). `play-1080p.sh` sets it. The counsellor's glasses were not white in this run either way
 (they were in 609): not judged from it.
 
 Other forks' answers to the same symptom, not ported: the reflections held after their
