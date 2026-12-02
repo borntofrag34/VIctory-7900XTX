@@ -1537,9 +1537,33 @@ impl Staging {
                 size
             });
         }
-        // SAFETY: committed memory of the texture's layout size, and it
-        // stays committed while `_mapped` is held.
-        let tiled = unsafe { std::slice::from_raw_parts(self.memory, size) };
+        // `VICTORY_UM=1` (lobomfz/VIctory-xmem's texture.rs): a texture whose
+        // pages are one run of a driver pool is read through the pool's
+        // window, mapped whole for us; one over pages of several runs, or on
+        // the card, through `copy_mapped`, which goes through the windows too.
+        // Read at its own address, a page not mapped for the CPU yet faulted
+        // in one at a time, and the uploads ahead thread spent all its time
+        // there (run 567).
+        let window = crate::um::lazy::linear(start, size);
+        if window.is_none() && (crate::um::lazy::there(start, size).is_some() || crate::um::touches_card(start, size)) {
+            return with_title(self.memory, size, |tiled| {
+                let hash = digest(tiled);
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::TexHashed, size as u64);
+                if last.hash == Some(hash) {
+                    return size;
+                }
+                last.hash = Some(hash);
+                found_blind(last);
+                self.detile(tiled);
+                self.keep_whole(tiled);
+                size
+            });
+        }
+        // SAFETY: committed memory of the texture's layout size: the pool's
+        // window, or the title's own memory, which stays committed while
+        // `_mapped` is held.
+        let tiled = unsafe { std::slice::from_raw_parts(window.map_or(self.memory, |window| window as *const u8), size) };
         let hash = digest(tiled);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::TexHashed, size as u64);

@@ -138,9 +138,14 @@ pub extern "system" fn XMemVirtualAlloc(
     // `VICTORY_UM=1` (issue #86): committed private memory becomes the card
     // driver's own; it is shown in whole cells (`victory_gpu::um::CELL`).
     let backed = um_back::backs(base, size, kind, protect, placeholder);
+    // And reservations for physical pages are stretches of title addresses
+    // the driver knows (`um::span`), so its mirror covers what is bound there
+    // (lobomfz/VIctory-xmem's `spanned`, `reserved`).
+    let reserved = um_back::on() && kind & MEM_RESERVE_PLACEHOLDER != 0;
+    let spanned = base.is_null() && (backed || reserved);
     let asked_size = size;
-    let size = if backed { size.next_multiple_of(um_back::CELL) } else { size };
-    if backed {
+    let size = if spanned { size.next_multiple_of(um_back::CELL) } else { size };
+    if spanned {
         requirements.Alignment = um_back::CELL;
     }
     let mut parameter = MEM_EXTENDED_PARAMETER::default();
@@ -221,8 +226,16 @@ pub extern "system" fn XMemVirtualAlloc(
     if !at.is_null() && !placeholder {
         victory_gpu::title_memory_allocated(at as usize, size);
     }
-    if !at.is_null() && backed {
+    if !at.is_null() && spanned {
         victory_gpu::um::span(at as usize, size);
+        if reserved {
+            victory_gpu::um::lazy::reserved(at as usize, size);
+        }
+    }
+    if !at.is_null() && !base.is_null() && kind & MEM_COMMIT != 0 && um_back::on() {
+        victory_gpu::um::lazy::eager(at as usize, size, true);
+    }
+    if !at.is_null() && backed {
         um_back::back(at as usize, asked_size.next_multiple_of(4096), combined);
     }
     let size = asked_size;
@@ -286,6 +299,22 @@ pub extern "system" fn XMemVirtualQuery(
             return 0;
         }
         let info = &mut *out;
+        // `VICTORY_UM=1`: a page the driver shows lazily (not yet touched, or
+        // retired off the card) is committed read-write memory to the title,
+        // whatever the host says of it now. From lobomfz/VIctory-xmem 37bb30f9
+        // (`XMemVirtualQuery`, GPL-3.0-or-later).
+        let page = address as usize & !(PAGE - 1);
+        if info.host.State != MEM_COMMIT
+            && process == GetCurrentProcess()
+            && victory_gpu::um::lazy::state(page) == victory_gpu::um::lazy::Kind::Pending
+        {
+            const MEM_PRIVATE: u32 = 0x2_0000;
+            info.host.BaseAddress = page as *mut c_void;
+            info.host.RegionSize = victory_gpu::um::lazy::bound_run(page, 1 << 30).max(PAGE);
+            info.host.State = MEM_COMMIT;
+            info.host.Protect = PAGE_READWRITE;
+            info.host.Type = MEM_PRIVATE;
+        }
         info.flags = if info.host.State == MEM_COMMIT {
             GRAPHICS
         } else {
@@ -2547,10 +2576,15 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
         victory_gpu::title_memory_freed(address as usize, size);
     }
-    // A whole allocation the driver backs (`VICTORY_UM=1`): its pool goes.
-    if kind == MEM_RELEASE && um_back::on() {
-        um_back::unback(address as usize);
-        victory_gpu::um::span_gone(address as usize);
+    // `VICTORY_UM=1` (lobomfz/VIctory-xmem's title_virtual_free): a released
+    // allocation's pool and stretch go; what is freed stops being committed
+    // at once for the driver's lazy table.
+    if um_back::on() && kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
+        if kind & MEM_RELEASE != 0 {
+            um_back::unback(address as usize);
+            victory_gpu::um::span_gone(address as usize);
+        }
+        victory_gpu::um::lazy::eager(address as usize, size, false);
     }
     // SAFETY: the title's own arguments.
     unsafe { VirtualFree(address, size, kind) }

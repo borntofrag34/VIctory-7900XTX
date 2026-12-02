@@ -4643,6 +4643,20 @@ pub fn writing(at: usize, len: usize) {
 
 /// The kernel writes title memory `[at, at + len)` until what this returns
 /// is dropped ([`kernel_writing`]).
+/// `VICTORY_UM=1`: a 64 KiB page of title memory the residency thread moves
+/// off the card is made inaccessible again (`crate::um::lazy::retire`), so the
+/// title's next touch faults and is seen. Not while it is guarded or the
+/// kernel (a file read) or the runtime (an unmap) writes it: those need it as
+/// it is. From lobomfz/VIctory-xmem 37bb30f9 (`watch::retire`,
+/// GPL-3.0-or-later), with this tree's `left_alone_any` for its `g.kernel`.
+pub(crate) fn retire(at: usize) -> bool {
+    let (first, last) = (at / BLOCK, (at + PAGE).div_ceil(BLOCK));
+    if PROTECTED.any(first, last) || left_alone_any(first, last) {
+        return false;
+    }
+    crate::um::lazy::retire(at)
+}
+
 pub struct KernelWrite(usize, usize);
 
 /// The runtime is about to have the kernel write title memory

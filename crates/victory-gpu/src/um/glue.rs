@@ -57,10 +57,9 @@ pub(crate) fn whole(_at: usize, _len: usize) {}
 pub(crate) fn let_go(_at: usize, _len: usize) {}
 
 /// xmem's `watch::retire`: a page the CPU touched is made inaccessible again,
-/// so that its next touch faults and it is moved off the card. Here the guards
-/// do not know such pages yet: refused, so the page stays where it is.
-pub(crate) fn retire(_at: usize) -> bool {
-    false
+/// so that its next touch faults and it is moved off the card.
+pub(crate) fn retire(at: usize) -> bool {
+    crate::watch::retire(at)
 }
 
 /// For [`super`]'s raw pointers.

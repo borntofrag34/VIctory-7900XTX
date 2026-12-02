@@ -1498,6 +1498,11 @@ pub(crate) fn tick() {
     if level() > 0 {
         say();
     }
+    // `VICTORY_UM=1`: the unified memory's lines (pools, lazy pages, the
+    // pages' residency), every ten seconds (`um::line` keeps the pace).
+    if let Some(line) = crate::um::line() {
+        tracing::info!("{line}");
+    }
     if probe_level() == 0 {
         return;
     }

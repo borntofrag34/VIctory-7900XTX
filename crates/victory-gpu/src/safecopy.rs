@@ -270,6 +270,48 @@ std::arch::global_asm!(
     "ret",
 );
 
+// `VICTORY_UM=1`: title memory on the card is read through the BAR, which the
+// processor maps write-combined: plain loads there are uncached, one at a
+// time; `movntdqa` reads a line at once. From lobomfz/VIctory-xmem 37bb30f9
+// (`victory_wc_lines`, `read_wc`; GPL-3.0-or-later).
+std::arch::global_asm!(
+    ".globl victory_wc_lines",
+    ".globl victory_wc_at",
+    ".globl victory_wc_after",
+    ".globl victory_wc_failed",
+    // rcx destination, rdx source (64-byte aligned), r8 lines of 64 bytes;
+    // eax: whether all were read. Volatile registers only, no stack.
+    "victory_wc_lines:",
+    "victory_wc_at:",
+    "movntdqa xmm0, xmmword ptr [rdx]",
+    "movntdqa xmm1, xmmword ptr [rdx + 16]",
+    "movntdqa xmm2, xmmword ptr [rdx + 32]",
+    "movntdqa xmm3, xmmword ptr [rdx + 48]",
+    "movdqu xmmword ptr [rcx], xmm0",
+    "movdqu xmmword ptr [rcx + 16], xmm1",
+    "movdqu xmmword ptr [rcx + 32], xmm2",
+    "movdqu xmmword ptr [rcx + 48], xmm3",
+    "victory_wc_after:",
+    "add rdx, 64",
+    "add rcx, 64",
+    "dec r8",
+    "jnz victory_wc_at",
+    "mfence",
+    "mov eax, 1",
+    "ret",
+    "victory_wc_failed:",
+    "mfence",
+    "xor eax, eax",
+    "ret",
+);
+
+unsafe extern "system" {
+    fn victory_wc_lines(dst: *mut u8, src: *const u8, lines: usize) -> u32;
+    fn victory_wc_at();
+    fn victory_wc_after();
+    fn victory_wc_failed();
+}
+
 unsafe extern "system" {
     fn victory_safe_copy(dst: *mut u8, src: *const u8, len: usize) -> u32;
     fn victory_safe_copy_at();
@@ -546,9 +588,59 @@ unsafe fn through(dst: *mut u8, src: *const u8, len: usize) -> bool {
     true
 }
 
+/// [`copy`] from title memory on the card (`crate::um::touches_card`): read a
+/// line of 64 bytes at a time with `movntdqa` (see `victory_wc_lines`).
+///
+/// # Safety
+/// As [`copy`]'s.
+pub(crate) unsafe fn read_wc(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    use crate::um::lazy::{Piece, read_through, refused, run};
+    if !crate::um::lazy::touches(src as usize, len) {
+        // SAFETY: the caller's.
+        return unsafe { read_wc_at(dst, src, len) };
+    }
+    let mut done = 0;
+    while done < len {
+        let (from, n) = run(src as usize + done, len - done);
+        let from = match from {
+            Piece::Plain => src as usize + done,
+            Piece::Through(window) => {
+                read_through(n);
+                window
+            }
+            Piece::Hole => {
+                refused();
+                return false;
+            }
+        };
+        // SAFETY: as above; a window is the pool's own mapping.
+        if !unsafe { read_wc_at(dst.add(done), from as *const u8, n) } {
+            return false;
+        }
+        done += n;
+    }
+    true
+}
+
+unsafe fn read_wc_at(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    let head = ((src as usize).wrapping_neg() & 63).min(len);
+    let lines = (len - head) / 64;
+    let tail = head + lines * 64;
+    // SAFETY: a fault on either side leaves through a failing exit
+    // ([`failing_exit`]); the rest is the caller's.
+    unsafe {
+        (head == 0 || victory_safe_copy(dst, src, head) != 0)
+            && (lines == 0 || victory_wc_lines(dst.add(head), src.add(head), lines) != 0)
+            && (tail == len || victory_safe_copy(dst.add(tail), src.add(tail), len - tail) != 0)
+    }
+}
+
 /// For the fault handler: where a fault at instruction `at` is to go on, if
 /// it is [`copy`]'s.
 pub(crate) fn failing_exit(at: usize) -> Option<usize> {
+    if (victory_wc_at as *const () as usize..victory_wc_after as *const () as usize).contains(&at) {
+        return Some(victory_wc_failed as *const () as usize);
+    }
     let (from, to) = (victory_safe_copy_at as *const () as usize, victory_safe_copy_after as *const () as usize);
     if (from..to).contains(&at) {
         return Some(victory_safe_copy_failed as *const () as usize);

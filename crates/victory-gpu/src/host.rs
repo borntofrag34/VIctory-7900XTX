@@ -11008,6 +11008,16 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if crate::safecopy::on() {
+        // `VICTORY_UM=1`: title memory on the card is read a line at a time
+        // (`safecopy::read_wc`), as lobomfz/VIctory-xmem does.
+        if len >= 64 && crate::um::touches_card(src as usize, len) {
+            // SAFETY: as below.
+            let whole = unsafe { crate::safecopy::read_wc(dst, src, len) };
+            if whole {
+                crate::um::VRAM_READ.fetch_add(len as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            return whole;
+        }
         // SAFETY: the destination is mapped writable memory of `len` bytes;
         // a source page that is not there fails the copy.
         return unsafe { crate::safecopy::copy(dst, src, len) };
