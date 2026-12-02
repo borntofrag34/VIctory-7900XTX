@@ -543,7 +543,9 @@ fn start() {
                 }
             }
         };
-        if let Err(e) = std::thread::Builder::new().name(format!("victory-list-{i}")).spawn(worker) {
+        // (8 MiB: a list's translation is deep, and the 2 MiB a thread gets
+        // by default were overflowed on another machine, VIctory-NVIDIA #4811.)
+        if let Err(e) = std::thread::Builder::new().name(format!("victory-list-{i}")).stack_size(8 << 20).spawn(worker) {
             tracing::warn!(error = %e, "a thread less to translate lists");
         }
     }
