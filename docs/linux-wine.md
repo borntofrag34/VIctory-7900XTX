@@ -2886,6 +2886,25 @@ walls right in every frame of both shots (run 628 at 60 fps, run 629 at 30 fps),
 memory in use the same at the end (13,931 MB). The bar's purple lamps and the plant behind
 the counsellor were not looked at.
 
+### Black grainy stains on skin, doors and a tailgate: `VICTORY_NAN_SCRUB` off in play-1080p.sh (runs 637-638, 2026-12-02)
+
+In the boat save, at 30 frames a second, black grainy splashes like a dirt mask gone black: on a
+man's forearm and the door trim beside him in the car (about 125 s), a long diagonal streak on a
+pick-up's tailgate, a car door's lower edge. Run 637 recorded the forearm shot
+(`VICTORY_RECORD` armed by `arm-at-shot.py` on the shot before). Its replay with the shaders
+retranslated without `VICTORY_NAN_SCRUB` has no black pixel on the forearm (200 with it), and the
+picture changes nowhere else: 17,018 pixels lighter, 105 darker, none white. The first pass that
+differs is a compute dispatch (157:199) that writes 0xffffffff into a 960x540 R32_UINT texture,
+and later one (206:175) that writes 0x7fffffff into an R32_FLOAT one. The scrub zeroes every
+image store that reads as NaN or infinity, but an image store does not know its view's format:
+a mask of all ones in an integer texture is such a pattern. The skin and door passes later read
+those 0s, and the colour at those pixels comes out 0. `play-1080p.sh` set the scrub from
+83bfcaa7c with three other switches; no gain of it was ever measured here. It is no longer set
+(the code's default is off; `VICTORY_NAN_SCRUB=1` as a KEY=VALUE brings it back). Its cache set
+was already full: 0 shaders to translate, 195 refused as before. Run 638 (30 fps, frames kept,
+scrub off): the forearm, the door trim and the tailgate are clean. Not checked: the night car
+door of run 622 (its frame is not at the same number at 30 fps).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
