@@ -663,6 +663,9 @@ pub(crate) struct State {
     /// Tables made afresh in this list: (table, slot count, contents) → first
     /// dynamic slot.
     fresh_tables: std::collections::HashMap<(u64, u32, u64), FreshTable, std::hash::BuildHasherDefault<crate::host::AddressHash>>,
+    /// Which of the parts the list is cut into at its waits
+    /// ([`State::replay`]) records now.
+    part: u16,
     /// The dynamic slots the list holds: title heap, first, count; given
     /// back when the list has run, is reset or released.
     dynamic: Vec<(usize, u32, u32)>,
@@ -1758,6 +1761,7 @@ impl State {
     /// descriptors as they are now, not as they were when the title set
     /// the targets (a descriptor rewritten in between names another view).
     pub(crate) fn replay(&mut self, list: &HostList) {
+        self.part = self.part.wrapping_add(1);
         self.host_pipeline = 0;
         self.clear_all_host_roots();
         self.host_vb_valid = false;
@@ -4161,7 +4165,10 @@ impl State {
             const { assert!(std::mem::align_of::<TablePlan>() >= 2) };
             let tested_depth = TESTED_DEPTH.get().0;
             let reader = (std::ptr::from_ref(plan) as usize | usize::from(STORES.get()), tested_depth);
-            if let Some(known) = self.fresh_tables.get_mut(&key) {
+            let part = self.part;
+            if let Some(known) =
+                self.fresh_tables.get_mut(&key).filter(|known| known.part == part || !made_before_a_cut(crate::toggled!("VICTORY_CUT_TABLES")))
+            {
                 let first = known.first;
                 // This reader had it brought up to date, and nothing in the
                 // list changed since: nothing to do again.
@@ -4245,7 +4252,7 @@ impl State {
                 made.push((slot, u32::MAX));
                 continue;
             };
-            self.fresh_tables.insert(key, FreshTable::new(first));
+            self.fresh_tables.insert(key, FreshTable::new(first, part));
             self.dynamic
                 .push((std::ptr::from_ref(heap) as usize, first, n));
             // The title's own slots of this table: what the draw reads of
@@ -5213,6 +5220,9 @@ impl<T, const N: usize> std::ops::DerefMut for Few<T, N> {
 /// Kept compact (80 bytes instead of 280 bytes) so table caches stay hot in L1/L2.
 struct FreshTable {
     first: u32,
+    /// The part of the list it was made in ([`State::part`]; 16 bits, in
+    /// what was padding).
+    part: u16,
     ready_len: u8,
     /// Bitmask over `0..ready_len`: whether that reader read the tested depth target.
     ready_depth: u8,
@@ -5225,15 +5235,37 @@ struct FreshTable {
 
 impl FreshTable {
     #[inline]
-    fn new(first: u32) -> Self {
+    fn new(first: u32, part: u16) -> Self {
         Self {
             first,
+            part,
             ready_len: 0,
             ready_depth: 0,
             epoch: 0,
             ready: [(0, 0); 4],
         }
     }
+}
+
+/// Since the last frame-rate line: draws and dispatches whose table was made
+/// in a part of their list ahead of a cut.
+pub(crate) static CUT_TABLES: AtomicU64 = AtomicU64::new(0);
+
+/// A draw's table was made by a part of its list ahead of a cut: whether it is
+/// made again (`VICTORY_CUT_TABLES`, on; `0`: used as it is, as before).
+///
+/// A list is cut at its waits for memory values into host lists that are
+/// submitted, land and are reset each on its own (`crate::list`). Their dynamic
+/// slots are kept until the last has run, but the constant buffers those show
+/// are in scratch memory of the host list that recorded them, which is another
+/// list's as soon as that one has run and was reset: the pool gives the chunk
+/// given back last, so the next list recorded takes it, and writes its own
+/// constants there when it is submitted. A part behind the cut stands at its
+/// wait meanwhile, or is on the card: its draws read that list's constants.
+/// (ReTerryDavis/ReVIctory c32a38df; [`CUT_TABLES`] counts them.)
+fn made_before_a_cut(again: bool) -> bool {
+    CUT_TABLES.fetch_add(1, Ordering::Relaxed);
+    again
 }
 
 /// Whether a table a list reads again, with nothing changed in the list

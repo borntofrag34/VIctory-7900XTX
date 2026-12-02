@@ -9549,6 +9549,11 @@ fn split_line(frames: f64) {
         h[2],
         aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
     );
+    tracing::info!(
+        "descriptor tables made ahead of a cut of their list and asked for behind it, per frame: {:.2} (VICTORY_CUT_TABLES=0: used, with \
+         constants in memory another list may have by then)",
+        crate::draw::CUT_TABLES.swap(0, Ordering::Relaxed) as f64 / frames
+    );
 }
 
 /// Whether a submission's refreshes of host copies run on several threads,
