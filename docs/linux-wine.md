@@ -2632,6 +2632,110 @@ compiled) and its worktree were deleted. The DXIL validator was not run on them 
 What stays from issue #91: pull request 94, on in play. Not tried: the boat series for 92 (not
 merged), six runs a side at the boat (three a side here, with #90's six for the tattoo).
 
+### Stale data across flights: seven points, two kept (issue #81, runs 531-547, 2026-12-02)
+
+Measured as in #90 and #91 (above): town from Gapfels' save, 300 s read from 150 s,
+`VICTORY_AB=10` in both orders, `tools/ab-fit.py <log> 150`; boat from a copy of our save,
+frames kept. `VICTORY_CLAMP_SCAN=1` on both sides of everything. Scripts, the patches of
+what was left out and the test logs in `~/.local/share/victory-watch/i81/`, sheets in
+`~/Games/victory-logs/i81-pictures/`. Nothing of this was published (GitHub's blocks of
+2026-12-01): the commits are on the local branch `i81`.
+
+**Point 7, 8 MiB stacks for the `victory-list-*` threads** (VIctory-NVIDIA pull request 4837,
+its stack size alone; no switch). Kept. The game starts and plays in all 17 runs, no
+"overflowed its stack" and no panic in any log; that it prevents anything here is not shown
+(the overflow was on another machine).
+
+**Point 5, `VICTORY_CUT_TABLES`** (ReVIctory `c32a38df`, on; `=0` as before; A/B-able). Kept.
+It acts: `descriptor tables made ahead of a cut of their list and asked for behind it` is
+3.00 a frame in town and at the boat (runs 531, 532: three tables a frame made again); with
+`=0` 12.00 uses a frame read a table of another part (runs 546, 547). Town at the same
+draws: -0.06 ± 0.22 ms (546, off first; residual sd 0.42) and +0.03 ± 0.37 ms (547, on
+first); tables asked 19,100 against 19,000 a frame, 0 refused. The town frames kept in its
+phases, on and off, are whole. Preventive, as in ReVIctory: no wrong constants were seen
+with `=0`, and the boat was not run with `=0`.
+
+**Point 6, the check: non-zero.** `VICTORY_FETCH_CHECK=1`: of 150 pieces fetched a frame in
+town 2.36 were not what their flight ended with, 2.33 found whole when fetched again (run
+531); at the boat 2.60 and 2.56 of 169 (run 532). So Vortr3x's guard was ported
+(`d31397b5`, `host/fetchguard.rs` and seven blocks in `host.rs`, `VICTORY_FETCH_GUARD=1`,
+A/B-able). It acts: 1.5 fetches a frame stay on the copy queue, 2.4 go to the drawing queue
+behind a submission that writes the same copies, 0.00 to 0.03 waits of the drawing queue;
+the card test `a_result_caught_in_between_is_put_right` is wrong 12 times of 12 without it
+and 0 of 12 with it. **It costs +4.08 ± 0.40 ms and +3.49 ± 0.52 ms a frame in town** (runs
+542, 543, with `VICTORY_PORT_RT` as the second switch): the submitting thread +6.7 and +5.5
+ms, the card 13 points less busy, 140 fills a frame done on the card against 205, and the
+waits for flights the frame lines name (a report's five largest, summed:
+`~/.local/share/victory-watch/i81/waits.py`) 16.0 and 19.7 ms a frame in 1.6 and 1.7 waits
+against 3.9 and 6.4 ms in 0.5 and 0.6. Left out (`point6-fetch-guard.patch`). The same
+card test is right 12 times of 12 with `VICTORY_FETCH_CHECK=1` and no guard, and run 531
+with the check against 546 and 547 without is +0.39 ± 0.55 ms at the same draws: separate
+runs, not an A/B, so not a verdict.
+No device reset was seen with or without (the motive on RDNA 2).
+
+**Point 1, `VICTORY_SWEEP_FIRST`** (ReVIctory `b2a3e09a`). Ported whole (5 blocks, its unit
+test passes). It acts: the frame's first list submitted that picks from the heap is given
+the pass's refreshes 1.00 times a frame, some 4,450 of them, and in 0.30 to 0.45 of the
+frames in town and 0.74 at the boat it is not the list that began the pass. Town at the
+same draws: +0.26 ± 0.23, +0.21 ± 0.29 and +0.08 ± 0.27 ms a frame (runs 533 to 535), but
+**the submitting thread works +0.94 ± 0.48, +1.06 ± 0.60 and +1.04 ± 0.54 ms more**, of
+which 0.5 to 0.6 ms a frame is giving the refreshes (timed in run 535 and at the boat):
+here a list's steps are summed up when it is closed, on the recording threads, and steps
+put in at the submission make that sum again on the submitting thread. Boat by turns, on
+536/538/540 and off 537/539/541, frames kept two apart over the shore shots and the talk
+(`VICTORY_CAPTURE_WORLD_ALSO`): the frame +0.25 ± 0.92 ms; `flicker.py` finds as many frames
+standing apart from both neighbours on either side (87, 88, 87 against 86, 82, 86 of 201
+over the shores; 54, 50, 50 against 53, 54, 51 over the talk), and the highest are the
+camera's own moves, with every tree and prop there in the frames looked at. The close-up is
+clean in five of the six (shiny skin in 539, off: the branch's flake). The fault it mends,
+objects missing for one frame, was seen on neither side. A cost on the thread that sets the
+pace at the boat, nothing shown for it: left out (`point1-sweep-first.patch`, off by
+default in that form).
+
+**Points 2 and 3, `VICTORY_PLACED_STEPS` and the copies fills went through** (ReVIctory
+`1e1bedb1`; `ed1594ee`'s `through` part, written on our `forward_fill` as
+`VICTORY_PORT_RT_THROUGH`). Both ported, each with a card test that has a failing control:
+the fill on the CPU had what stood there before the copy 8 times of 8 with
+`VICTORY_PLACED_STEPS=0` and 0 of 8 with it; the read through another host copy was stale 8
+of 8 with `VICTORY_PORT_RT_THROUGH=0` and 0 of 8 with it. The first of these fails under
+`VICTORY_RELAY=2 VICTORY_RELAY_COPY=1 VICTORY_CARD_STEPS=2` alone, which is what play sets:
+the hole of point 2 does not need `VICTORY_PORT_RT`, as the issue had it. In the game
+neither fires: submissions refused for point 2 are 0.000 a frame in every line of runs 542
+to 545 (town and boat, `VICTORY_PORT_RT` on and off), and no copy is marked for point 3,
+as no fill goes through one (below). Not seen acting: left out, by the rule for neutral
+changes (`point2-placed-steps.patch`, `points2and3.patch`).
+
+**Point 4, `VICTORY_PORT_RT=1`: no gain, stays off.** Town, on the build with points 1, 2,
+3 and 6 together (point 1 on in every phase, the guard as the other switch): -0.08 ± 0.41
+ms and -0.07 ± 0.52 ms a frame at the same draws (runs 542, 543). What it
+changes: the 0.20 to 0.31 submissions a frame `refused with the switch off` become as many
+`left to wait (the step in the copy's own list)`; 0.00 are let through by the order, 0.00
+to 0.03 cut behind the copy, and **0.0 fills take a copy's bytes out of its source**. The
+wait it was to remove stays: `waited for flights ... for a fill of upload memory`, summed
+over a report's lines, 1.85 and 3.20 ms a frame without (0.12 and 0.23 waits), 2.20 and
+4.00 ms with (0.15 and 0.22). (Run 472's "0.5-1.2 ms" was one such line of several.) The
+reason is in the copies' own line: all
+26 to 27 copies at their place a frame are `out of what shaders wrote` (26.3 of 26.3; with
+renderer port 1 the card copies them out of memory in place), and a fill only goes through
+a copy that takes its source's bytes on the CPU. Boat, one run a side, on the branch with
+points 2 and 3 alone: +0.63 ± 0.82 ms
+(544 on, 545 off), 0.60 submissions a frame left to wait against 0.63 refused, the fill
+waits 10.2 against 10.25 ms a frame in 0.51 and 0.54 waits: the boat's largest wait, and
+the switch does not touch it. The close-up of 544 has the wrong shirt (a camouflage pattern),
+545 is clean and 532 has a striped one: with one run a side this is not told apart from the
+branch's flake, and it was not run again, the switch staying off either way. Should it be
+turned on one day, points 2 and 3 go in first.
+
+Unit tests under Wine (the tests' own prefix) on the branch `i81`: 1,184 pass and 10 fail
+by default, 1,252 and 10 with all features, the same ten names as `linux-wine`'s
+(`failing-on-linux-wine.txt`'s nine and `emit::tests::stub_pipeline_is_created`). No amdgpu
+ring timeout or reset in the kernel log over the 17 runs.
+
+What stays from issue #81: points 7 and 5. Not tried: the boat with `VICTORY_CUT_TABLES=0`;
+six boat runs a side for point 1 (three here) and three for `VICTORY_PORT_RT` (one here);
+`VICTORY_FETCH_CHECK=1` as the cheaper answer to point 6's count, in one run by A/B; a form
+of point 1 that does not sum the list's steps again on the submitting thread.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
