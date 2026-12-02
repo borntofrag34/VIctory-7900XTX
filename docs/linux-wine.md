@@ -2922,6 +2922,10 @@ In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Py
   of them in a row.
 - `frame-stats.py <log> [from]`: medians of the report lines.
 - `profile-top.py <file>`: a `VICTORY_PROFILE` file by thread.
+- `VICTORY_CAPTURE_SECONDS=<from>-<to>` (diagnostics builds, with `VICTORY_CAPTURE`): every frame
+  between those seconds of the run, for a cutscene's shot: frame numbers shift by hundreds between
+  runs with the load and with frames saved before, the time of a shot by a second or two
+  (the pool shot of the boat save at 149-153 s in runs 613-621).
 - `capture-run.sh <name> <seconds> [KEY=VALUE ...]` and `brightness.py <folder>`: a short run
   with the presented frames saved, and how bright they are.
 - `frame-repeats.sh <folder> <first> <last>`: which earlier frame each captured frame repeats.

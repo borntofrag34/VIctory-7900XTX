@@ -49,7 +49,25 @@ pub(crate) fn listed(n: u64) -> bool {
     });
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     let after = n.wrapping_sub(first);
-    named || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+    named || in_seconds() || first != u64::MAX && ([2, 6, 30, 80].contains(&after) || also.contains(&after))
+}
+
+/// `VICTORY_CAPTURE_SECONDS=<from>-<to>`: every frame between these seconds,
+/// counted from the first time a frame is asked about (the run's first
+/// frame). Frame numbers shift from run to run with the load and with other
+/// frames saved before; the time of a cutscene's shot does not.
+fn in_seconds() -> bool {
+    static SPAN: std::sync::OnceLock<Option<(f64, f64)>> = std::sync::OnceLock::new();
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let Some((from, to)) = *SPAN.get_or_init(|| {
+        let set = std::env::var("VICTORY_CAPTURE_SECONDS").ok()?;
+        let (a, b) = set.split_once('-')?;
+        Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+    }) else {
+        return false;
+    };
+    let at = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64();
+    (from..to).contains(&at)
 }
 
 /// With a capture folder, for the frames [`listed`]: `what` is added to
