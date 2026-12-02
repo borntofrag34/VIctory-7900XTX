@@ -1313,12 +1313,16 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         spans.reserve(4096 - spans.capacity());
     }
     let mut views = 0u32;
+    // Each in-place copy once. Under `VICTORY_UM=1` nearly all are (16,000 a
+    // heap): a lookup by key, not a walk of those kept so far (47 % of this
+    // thread, run 571).
     let mut in_place_kept: Vec<(usize, std::sync::Arc<crate::shadow::Shadow>)> = Vec::new();
+    let mut in_place_keys: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (shadow, from, to) in ranges.ranges() {
         views += 1;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
         if shadow.in_place() {
-            if !in_place_kept.iter().any(|(k, _)| *k == key) {
+            if in_place_keys.insert(key) {
                 in_place_kept.push((key, shadow.clone()));
             }
             continue;
