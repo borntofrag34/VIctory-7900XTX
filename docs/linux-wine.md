@@ -2736,6 +2736,67 @@ six boat runs a side for point 1 (three here) and three for `VICTORY_PORT_RT` (o
 `VICTORY_FETCH_CHECK=1` as the cheaper answer to point 6's count, in one run by A/B; a form
 of point 1 that does not sum the list's steps again on the submitting thread.
 
+### Residency wait, frame pacing, DirectStorage cache: one lead kept (issue #79, runs 548-555, 2026-12-02)
+
+Measured as in #81 (above), on the local branch `i79` stacked on `i81`; `VICTORY_CLAMP_SCAN=1` on both
+sides. Scripts and the patch left out in `~/.local/share/victory-watch/i79/`. Nothing published.
+Pacing is judged on the spread from one frame to the next (the share of frames 10 ms or more from the
+one before, the mean jump), p95/p99, the slowest hundredth and the frames of 50 ms or more; the A/B
+phase line gives these since `3b2fdf54b`.
+
+**Point 1, `VICTORY_WAIT_RESIDENT` (no code).** What it costs here today: its own line counts 4.5 and
+4.9 ms of waits a frame (24,200 and 35,200 waits over the `=1` phases, runs 548, 549; ~59,000 in a
+300 s town run, 46 s in all). But the frame does not move: `VICTORY_AB=10,VICTORY_WAIT_RESIDENT` in
+town, -0.12 ± 0.36 ms (548, off first) and -0.16 ± 0.44 ms (549, on first) at the same draws, the card
+93 % busy: the waits fall on threads that make textures, not on what paces the frame (my reading; the
+thread was not sampled). No GPUVM fault and no lost device with it off (about 5 min over the two
+runs). SlaktarnVI's 6.7 → 12.6 fps was a CPU-bound RX 6900 XT. Not changed: the wait stays on (no gain
+to set against the 2026-11-25 device losses it guards against); the boat was not run with it off.
+
+**Point 4, `VICTORY_PRESENT_PACE` (VIctory-NVIDIA pull request 4635, `0484229c`): kept, on**
+(`6dafc58ec`, `host/pace.rs`, written again on our `Presenter`; every present here goes through our
+own swap chain, FidelityFX being the upscaler only, so none is left out). Boat by turns, MangoHud per
+frame (`log_interval=0`), seconds 60-290 of each run:
+
+| Run | Pace | Mean ms | Frames ≥10 ms from the one before | Mean jump | p95 | p99 | 1 % low | ≥50 ms |
+|---|---|---|---|---|---|---|---|---|
+| 552 | on | 24.67 | 12.3 % | 4.62 ms | 34.9 | 41.8 | 18.4 fps | 38 |
+| 553 | off | 24.55 | 38.6 % | 9.24 ms | 37.0 | 45.3 | 16.7 fps | 60 |
+| 554 | on | 24.61 | 10.1 % | 4.26 ms | 34.3 | 41.5 | 18.5 fps | 39 |
+| 555 | off | 24.61 | 42.2 % | 9.95 ms | 37.4 | 46.0 | 16.4 fps | 62 |
+
+Town, `VICTORY_AB=10,VICTORY_PRESENT_PACE,VICTORY_DSTORAGE_CACHE` both orders (550, 551): the frame
++0.01 ± 0.46 and -0.13 ± 0.28 ms at the same draws; by the pace line (presents as our swap chain
+shows them) 4.1 and 4.0 % of them 10 ms or more from the one before against 37.6 and 35.5 % off, the
+mean jump 2.5 against 8.3-9.2 ms; 76-78 % of presents held, 9.6-9.8 ms each. The A/B phase line times
+the title's present call, which the pace does not touch, so it shows no change (9-11 % either way).
+What it costs: a held frame is shown up to 0.6 of a frame later (latency, not measured). The boat
+frames at 4096 and 8192 are whole on both sides (`i79-pictures/pace-552-553.png`); it changes nothing
+the card reads.
+
+**Point 3, `VICTORY_DSTORAGE_CACHE_MB=2048` (zocram4cc `30ed45bd`): left out.** Ported, with an A/B
+switch (`dstorage-cache-ab.patch`). It acts: 360-1,280 requests a second copied from the cache
+against 110-740 decoded. But decoding is small here: the staged line counts 13.9 s of copying for
+15.3 GB in 200 s of town, on 24 workers, beside the frame. Frame at the same draws -0.49 ± 0.41 (mean;
+median +0.02) and +0.08 ± 0.29 ms; frames of 50 ms or more 10 in 5,402 with it against 22 in 4,650
+without (runs 550-551; few, and the phases' places differ), none of 100 ms; the process 18.2-18.3 GB
+against 16.8 GB (run 546). No gain shown worth 1.5 GB.
+
+**Point 2, `VICTORY_SCOPED_WRITES` (VIctory-NVIDIA 4206, `5bfd3268` + `6c017f98`): not ported.**
+`5bfd3268` gives four conflicts in our `HostList` steps (we have `Step::Texture(upload)`, the front
+pass, `refresh_textures` before writes), and `6c017f98` is 365 more lines on that path. What it would
+take away: refreshes 7.2-8.5 ms a frame in 30-31 flushes on the submitting thread (546, 547), a
+processor-side cost in a town paced by the card (93-96 % busy), where seven such changes measured
+nothing (#90, #91, #81). Not worth the port's risk (stale textures) here.
+
+**Points 5 and 6 (foxhound 287, 296): skipped.** The texture refresh, all threads: 2.4-2.6 ms a frame
+in town, 1.0 ms of it asking the write watch and the guards (546, 547), the part both would shorten;
+processor-side again, and the issue puts them after #66, still open.
+
+No amdgpu ring timeout or reset over runs 548-555. Unit tests: `host::pace` (3) and `ab` pass under
+Wine; the whole suite was not run. Not tried: the boat with `VICTORY_WAIT_RESIDENT=0`; the pace's
+latency; a camera turn for the cache.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
