@@ -1178,6 +1178,19 @@ impl Player {
                         .filter(|v| *v > 64)
                         .collect();
                     bases.dedup();
+                    // Slots named by hand (`VICTORY_REPLAY_SLOTS=<index>,...`,
+                    // decimal or 0x): the bindless indices a shader computes.
+                    for at in std::env::var("VICTORY_REPLAY_SLOTS").unwrap_or_default().split(',') {
+                        let at = at.trim();
+                        let n = match at.strip_prefix("0x") {
+                            Some(h) => u32::from_str_radix(h, 16).ok(),
+                            None => at.parse().ok(),
+                        };
+                        if let Some(n) = n {
+                            let s = self.slot_at(heap, n, i);
+                            say(format!("  asked slot {n:#x}: {}", self.slot_text(&s)));
+                        }
+                    }
                     for base in bases {
                         for k in 0..12 {
                             let s = self.slot_at(heap, base + k, i);
