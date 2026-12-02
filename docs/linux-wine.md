@@ -2840,6 +2840,31 @@ sources brought up first (fxceless `b3d49db3`, runs 577-578), a texture read thr
 during a remap looked at again by the next pass (579-587), a census of stale textures (588-590),
 the bake's texture sources waiting for remaps (594).
 
+### A glass object glowing white in Lucia's interview: the alpha layer's reflections (run 610, 2026-12-02)
+
+In the interview of Lucia by her counsellor (the boat save's first cutscenes), a small
+glass object on the shelf behind Lucia shone white in an otherwise dark room. Run 609's
+log tells why: no dispatch of `CS_RayMiss` there has a depth of the picture among its
+tables, and the 10-s lines count 250 to 430 of the alpha layer "left as the title had
+them", i.e. with the sky's light. Glass and lenses are that layer; it had been left out
+after VIctory-NVIDIA 9f6fb77 (dark patches on open water, where the depth read is the
+bottom's), `VICTORY_AMBIENT_SPECULAR_ALPHA=1` putting it back.
+
+That switch can now be flipped inside a run (`VICTORY_AB`). Run 610, boat save,
+`play-1080p.sh` settings, `VICTORY_AB=8,VICTORY_AMBIENT_SPECULAR_ALPHA`, frames kept: the
+object is there in every phase off where its shot comes (frames 1953, 2017, 3161, 3737,
+4241, 4305) and in none on (3609, 4177: the same shots, the object as dark as the wall).
+On, those dispatches take the light around (without a depth: 400-700 every 10 s against
+200-300). The boat cutscene that follows, on: water and glass as off, no dark patch; the
+boat stands still there, so the moving boat's wake (9f6fb77's case) was not seen.
+`play-1080p.sh` sets it. The counsellor's glasses were not white in this run either way
+(they were in 609): not judged from it.
+
+Other forks' answers to the same symptom, not ported: the reflections held after their
+resolves (`VICTORY_AMBIENT_REFLECT`, avatarmanz #314, VIctory-NVIDIA 52852f7d, anoyarou
+620b0af), see-through surfaces held after `CS_DeferredFallbacksAlpha_SkyProbe` (zocram4cc
+d4a209f), `VICTORY_REFLECT_SKYLIT` (ReTerryDavis 2e6f4c5).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

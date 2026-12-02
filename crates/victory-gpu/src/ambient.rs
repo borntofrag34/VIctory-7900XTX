@@ -789,6 +789,19 @@ fn bound_asked() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_SPECULAR_BOUND").is_some_and(|v| v == "1"))
 }
 
+/// `VICTORY_AMBIENT_SPECULAR_ALPHA=1` (off by default; after VIctory-NVIDIA
+/// 9f6fb77): the miss program's dispatches for the alpha layer (glass,
+/// lenses, foam) are followed too, not left with the sky's light. Under
+/// `VICTORY_AB` naming it, on in the phases that have it on.
+pub(crate) fn alpha_asked() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_AMBIENT_SPECULAR_ALPHA") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_AMBIENT_SPECULAR_ALPHA").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// What the passes read and write, as views in the heap the list has set.
 pub(crate) struct Views {
     /// The image the title's program just wrote.

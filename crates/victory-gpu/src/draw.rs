@@ -3444,7 +3444,7 @@ impl State {
         // (glass, foam, wakes on water) and the depth read is the opaque one
         // behind them; on water that is the bottom, the reflected direction is
         // wrong and the estimate dark (dark patches around a boat).
-        let alpha_too = std::env::var("VICTORY_AMBIENT_SPECULAR_ALPHA").is_ok_and(|v| v.trim() == "1");
+        let alpha_too = crate::ambient::alpha_asked();
         if role == Role::Miss
             && !(layer == crate::ambient::MISS_OPAQUE || (alpha_too && layer == crate::ambient::MISS_ALPHA))
         {

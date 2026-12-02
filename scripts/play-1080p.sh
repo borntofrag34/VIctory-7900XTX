@@ -52,6 +52,9 @@
 #                                     no depth of the picture (VIctory-NVIDIA 88e34a4): skin,
 #                                     glasses and eyes no longer mirror the sky there; about 3 %
 #                                     a draw in town (run 281)
+#   VICTORY_AMBIENT_SPECULAR_ALPHA=1  the stand-in for the alpha layer too (glass, lenses):
+#                                     in Lucia's interview a glass object behind her glowed
+#                                     white in a dark room, gone with it (run 610, by turns)
 #   FSR 4 `native`                    when AMD's signed amd_fidelityfx_upscaler_dx12.dll is found
 #                                     (FIDELITYFX_DIR, default ~/.local/share/victory/fidelityfx:
 #                                     a copy of the DLL from any game that ships FSR 4, here
@@ -130,6 +133,6 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_PORT_CONSTANTS=1 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
-    VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_NAN_SCRUB=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_SKIP_BINK=intro \
+    VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_NAN_SCRUB=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
     VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 \
     "${fsr[@]}" "${settings[@]}"
