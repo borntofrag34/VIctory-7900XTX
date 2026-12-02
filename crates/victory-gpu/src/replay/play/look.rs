@@ -359,6 +359,19 @@ impl Player {
             // The planes of depth formats come back as these.
             let format = if matches!(f.Format.0, 39 | 53 | 60) { f.Format.0 } else { own };
             let Some(bytes) = texel_bytes(format) else {
+                // Block-compressed (BC1 to BC7): with `--raw`, its bytes as
+                // the card copies them (block rows `pitch` bytes apart), to
+                // decode elsewhere.
+                if images.raw
+                    && matches!(format, 70..=84 | 94..=99)
+                    && let Some(all) = self.contents_of(id, sub)?
+                {
+                    let (w, h, pitch) = (f.Width, f.Height, f.RowPitch);
+                    let end = format!("_f{format}_{w}x{h}_pitch{pitch}.bin");
+                    std::fs::write(images.folder.join(format!("{id:05}.{sub}{end}")), &all)?;
+                    say(format!("{called}.{sub}: format {format}, {} bytes as they are", all.len()));
+                    continue;
+                }
                 say(format!("{called}.{sub}: format {format} is not shown"));
                 continue;
             };
