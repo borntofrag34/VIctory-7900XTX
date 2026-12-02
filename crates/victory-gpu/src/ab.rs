@@ -96,6 +96,18 @@ fn summary(frames: &mut [f32]) -> (f32, f32, f32) {
     (mean, frames[frames.len() / 2], frames[frames.len() * 9 / 10])
 }
 
+/// Of frames in their order: the share, in percent, of those 10 ms or more
+/// from the one before, and the mean difference from one to the next.
+fn jumps(frames: &[f32]) -> (f32, f32) {
+    let n = frames.len().saturating_sub(1);
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let d = frames.windows(2).map(|w| (w[1] - w[0]).abs());
+    let far = d.clone().filter(|d| *d >= 10.0).count();
+    (100.0 * far as f32 / n as f32, d.sum::<f32>() / n as f32)
+}
+
 /// The title's present ends on this thread. `change`: called when another
 /// phase begins, before any switch changes, with what `switch` is and what it
 /// will be.
@@ -127,10 +139,14 @@ pub(crate) fn presented(change: impl Fn(&str, bool, bool)) {
         return;
     }
     let (was, will) = (bits(p.number), bits(number));
+    let (far, jump) = jumps(&p.frames);
     let (mean, median, most) = summary(&mut p.frames);
+    let (slow, slower) = (p.frames.iter().filter(|f| **f >= 50.0).count(), p.frames.iter().filter(|f| **f >= 100.0).count());
+    let p99 = p.frames.get(p.frames.len() * 99 / 100).copied().unwrap_or(0.0);
     let on: Vec<&str> = asked.switches.iter().enumerate().filter(|(n, _)| was >> n & 1 != 0).map(|(_, s)| s.as_str()).collect();
     tracing::info!(
-        "A/B phase {} bits {was} on [{}]: {} frames, mean {mean:.1} ms, median {median:.1}, p90 {most:.1}, {:.0} draws a frame",
+        "A/B phase {} bits {was} on [{}]: {} frames, mean {mean:.1} ms, median {median:.1}, p90 {most:.1}, {:.0} draws a frame; \
+         p99 {p99:.1}, {slow} frames of 50 ms or more, {slower} of 100 ms or more; {far:.1} % 10 ms or more from the one before, {jump:.2} ms from one to the next in the mean",
         p.number,
         on.join(" "),
         p.frames.len(),
@@ -157,6 +173,8 @@ mod tests {
         assert!(parse("0,VICTORY_A").is_none());
         assert_eq!(summary(&mut [30.0, 10.0, 20.0]), (20.0, 20.0, 30.0));
         assert_eq!(summary(&mut []), (0.0, 0.0, 0.0));
+        assert_eq!(jumps(&[20.0, 32.0, 21.0, 22.0, 22.0]), (50.0, 6.0));
+        assert_eq!(jumps(&[20.0]), (0.0, 0.0));
         assert_eq!(pick("VICTORY_NONE_SUCH"), None);
     }
 }
