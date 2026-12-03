@@ -3023,6 +3023,9 @@ texture all six ways there and reads words written as R32_UINT back through R9G9
   frame** from second 130 (-2.46 ± 0.20 from 100, -2.94 ± 0.17 from 60; residual sd 1.4 ms;
   the second batch alone -2.55 ± 0.22). By thousands of draws, the median frame with it is
   lower in every bin (-1.0 to -4.2 ms; 7k draws: 28.4 against 25.6). Card 95-98 % busy either way.
+  These eight runs were all in the idle cinematic camera (black bars in the captures; see
+  "Town figures redone with the view held" below): in fps about **+4 fps** (~46.4 -> ~49.8 at
+  4,000 draws). The gain holds; its size in the normal view was not measured again.
 - **The picture.** The second batch's frame 2048 is one shot in its four runs: the same with
   and without (sky, light, shadows, skin). A replayed frame (`victory replay`, `rec/town`) does
   not go through the alias copy, so it cannot tell. Boat save with it (run 681, every frame from
@@ -3079,6 +3082,11 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   timeout; none of the new warnings came up, and no shader-visible heap went in either run (the
   heap fix sleeps here). Unit tests of the fixes pass under Wine; the 7 tests that fail in
   `victory-gpu`, `victory-hle` and `victory-loader` fail the same at 12ad82576.
+- **Redone with the view held (runs 738-745).** Run 686 sat 3-4 fps under 682-685 at the same
+  draws, but all of them were in the cinematic camera. Four runs of the i96 build of 682/685
+  against four of the i97 build with every later switch off: **43.8 -> 43.1 fps** (-0.7 ± 0.4 by
+  run, -0.5 ± 0.2 at equal draws). The #97 fixes and the code that came with them cost at most
+  half a fps; kept.
 
 ### Particles, smoke and dust indoors no longer lit by the sky: `VICTORY_AMBIENT_ALPHA=1` in play-1080p.sh (issue #99, runs 688-690, 2026-12-03)
 
@@ -3095,7 +3103,8 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   frames move by -0.003 to +0.000 in mean brightness. The pass found its volume (32x16) and ran.
 - **Cost.** Town, Gapfels' save standing still, `VICTORY_AB=10,VICTORY_AMBIENT_ALPHA` (run 690):
   +0.19 ± 0.39 ms a frame fitted on draws, nothing measurable. The log does not show whether the
-  title ran that program in town. No fault, no amdgpu timeout.
+  title ran that program in town. No fault, no amdgpu timeout. Redone with the view held
+  (754-755, 10 min A/B, both orders): **43.3 -> 43.4 fps** (median at equal draws +0.0 ± 0.2, mean -0.0 ± 0.2).
 - **Not checked.** The prison's interiors, and indoor emissives (phone screens) without the
   irradiance cache's rooms (kcdev1 `VICTORY_CACHE_ROOMS`, a separate and larger port).
 
@@ -3122,6 +3131,10 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   (`0x80000003` at image+0x2215c40, seen 7 times before, in runs 556-566).
 - **Boat** (696, on): 28.4 ms as run 687, guards 4.8 ms; frames 140-160 s the same as run 689's
   (mean brightness within 0.01). No fault, no device lost, no amdgpu timeout in five runs on.
+- **Redone with the view held (746-753, eight runs, opposite orders).** 691-694 were in the
+  cinematic camera (+1.8 fps by run there). Now **45.9 -> 45.6 fps** (-0.3 ± 0.6 by run, the
+  same at equal draws): neutral. Protection changes 4.0-4.4 -> 3.0-3.6 ms a frame, waiting for the
+  guards 5.4-6.4 -> 4.2-4.8 ms; the card 99-100 % busy either way.
 - Kept on by the rule for neutral changes (acts, costs nothing, same picture); `=0` as before.
 
 ### Spinning on the guards' lock: `VICTORY_GUARD_SPIN=200` in play-1080p.sh (issue #59 source 5, run 697, 2026-12-03)
@@ -3136,7 +3149,10 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   58.6 -> 51.9 ms, waits 563 -> 677 (a spin that gives up is counted too); changing protections
   6.0 -> 6.7 ms, kernel askings 2.2 -> 2.6 ms; **frame -0.08 ± 0.61 ms** (pairs -0.08 ± 0.22).
   The card paces town, so the waits it saves give no frame. CPU time spent spinning not measured.
-- Kept on by the rule for neutral changes; `=0` as before.
+- **Redone with the view held** (756-757, 10 min A/B, both orders, with `WRITE_SITES=auto`):
+  median 43.7 -> 43.6 fps (-0.2 ± 0.2 at equal draws), slowest tenth (p90) 40.2 -> 39.7 fps (**-0.4 ± 0.2**, -0.37
+  and -0.43 in the two orders). A possible small cost on the slow frames, at two standard errors.
+- Kept on, on the owner's word (2026-12-03); `=0` as before.
 - With it, `guard()`'s test that a range is clean whole reads the clean set's words
   (`Bits::all`) instead of counting its blocks one by one (TaynanGT/Vice-Tay 20c5818d), the empty
   range kept true as the count had it (unit test `all_says_what_the_count_said`).
@@ -3155,7 +3171,12 @@ cost nothing on the frame and leave the picture as it was. One commit each.
 - **Town**, Gapfels' save standing still, four runs off/on/on/off with the two places in a file
   (698-701, `places=2`): guard faults **310 -> 145** a frame, waiting for the guards
   **14 -> 5.4 ms** a frame on all threads, changing protections 7.0 -> 4.0 ms, blocks made
-  read-only 335 -> 167; fitted on draws, **frame -1.73 ± 0.40 ms**.
+  read-only 335 -> 167; fitted on draws, **frame -1.73 ± 0.40 ms**. These runs were in the
+  cinematic camera (+3.5 ± 1.7 fps by run, mostly run 698's slow shot).
+- **Redone with the view held** (730-737, `auto`, eight runs in two batches of opposite order):
+  **43.9 -> 45.3 fps** (+1.4 ± 0.6 by run; +0.9 at equal draws, the off runs drew a little more);
+  waiting for the guards 12.4-13.1 -> 4.6-6.1 ms a frame, card 97-99 -> 99-100 % busy. About
+  **+1 fps**. Kept on.
 - **Boat** (703, `auto`): `places=2`; 29.0 ms against 28.4 (696), guards 3.6 against 4.8 ms;
   frames 140-160 s the same as 696's (median rmse 0.017 at 240x135). No fault, no amdgpu timeout.
 
@@ -3204,6 +3225,8 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   That run's idle camera wandered (5,987 draws a frame): judged within the run only.
 - **Boat** (715, on): 556 asked, 219 filled; frames 140-160 s the same as 707's (median rmse
   0.012), light and skin unchanged. Kept by the rule for neutral changes.
+- **Redone with the view held** (758-759, 10 min A/B, both orders): **43.3 -> 43.3 fps** (median
+  +0.0 ± 0.2, mean +0.0 ± 0.2). Neutral; kept.
 
 ### The title's present goes once the frame ahead is nearly sent: `VICTORY_PRESENT_RELEASE=2` in play-1080p.sh (issue #60, runs 716-723, 2026-12-03)
 
@@ -3246,6 +3269,38 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   41.3 -> 41.4 (+0.1 ± 0.3) and 44.8 -> 44.7 (-0.1 ± 0.3); slowest tenth -0.1 ± 0.5 and
   +0.4 ± 0.6. Nothing: the card paces (98-99 % busy). Kept on by the rule for neutral changes.
   (718's view still wandered, 2,757-9,867 draws a phase; 719 with the stick pushes 5,360-7,305.)
+
+### Town figures redone with the view held (runs 730-759, 2026-12-03)
+
+Standing still in town with `town-keys-still.txt`, the title's idle camera takes over after a
+while: cinematic shots with black bars at the top and bottom of the picture, 2,400-9,000 draws a
+frame, close-ups at 3,500-4,500. **Runs 673-714 were all in that camera** (bars in the captures,
+top and bottom 5 % of rows darker than 3 of 255; steady draws do not rule it out, run 704 was
+steady and cinematic). Runs up to 713 also had MangoHud's own 60 fps limit (`fps_limit=60` in
+its config); phases at 60 fps in 697, 705, 706 and 708. The normal view standing still is
+6,500-7,700 draws, 43-46 fps with today's line.
+
+`town-keys-still-awake.txt` (Enter at 30 s, then W 0.3 s and S 0.3 s every 4 s) keeps the normal
+view: no bars in any capture of runs 719 and 730-759. With it, and with
+`MANGOHUD_CONFIG=read_cfg,fps_limit=0` and `VICTORY_FRAME_INTERVAL_MS=8.333`, what was judged
+from separate runs was redone, and the A/Bs that were small:
+
+| Switch | Before (cinematic camera) | Redone (runs) | Normal view, fps | Verdict |
+|---|---|---|---|---|
+| `WRITE_SITES=auto` | +3.5 ± 1.7 fps by run (-1.73 ms) | 730-737, 4+4 runs | 43.9 -> 45.3 (+1.4 ± 0.6; +0.9 at equal draws) | holds, about +1 fps; on |
+| i96 build -> i97 (#97 and the rest) | 686 3-4 fps under 682-685 | 738-745, 4+4 runs | 43.8 -> 43.1 (-0.7 ± 0.4; -0.5 ± 0.2 at equal draws) | at most half a fps; kept |
+| `DIRECT_PROTECT=1` | +1.8 ± 0.5 fps by run (-0.77 ms) | 746-753, 4+4 runs | 45.9 -> 45.6 (-0.3 ± 0.6) | neutral; on |
+| `AMBIENT_ALPHA=1` | -0.2 ± 1.0 fps | 754-755, A/B 10 min, both orders | 43.3 -> 43.4 (+0.0 ± 0.2) | neutral; on |
+| `GUARD_SPIN=200` | +0.4 ± 1.5 fps | 756-757, A/B 10 min, both orders | median -0.2 ± 0.2, p90 40.2 -> 39.7 (-0.4 ± 0.2) | possible small cost on slow frames; on, owner's word |
+| `CONSTANTS_ONCE` | +0.4 ± 0.3 fps | 758-759, A/B 10 min, both orders | 43.3 -> 43.3 (+0.0 ± 0.2) | neutral; on |
+
+Not redone, judged sound: `ALIAS_SHARE` (+4 fps in the cinematic close-ups; its size in the
+normal view not measured again), the native bit-field extract (slower, not merged), `PAGE_ASK`,
+`PARTS_ONE_CALL` (+0.7 fps), `PRESENT_RELEASE=2` (717 was already in the normal view) and
+`TITLE_FREE` (719). The "46 -> 50 fps in town" of the session was cinematic close-ups, and about
++4 of it was `ALIAS_SHARE`. In the normal view, today's full line is about +1.5 fps above the i96
+build (45.3 in 730-737 against 43.8 in 738-745, two batches: less sure). No hang or reset of
+the card in the 30 runs.
 
 ## Tools
 
