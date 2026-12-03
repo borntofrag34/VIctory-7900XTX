@@ -3205,7 +3205,7 @@ cost nothing on the frame and leave the picture as it was. One commit each.
 - **Boat** (715, on): 556 asked, 219 filled; frames 140-160 s the same as 707's (median rmse
   0.012), light and skin unchanged. Kept by the rule for neutral changes.
 
-### The title's present goes once the frame ahead is nearly sent: `VICTORY_PRESENT_RELEASE=<n>`, off (issue #60, runs 716-717, 2026-12-03)
+### The title's present goes once the frame ahead is nearly sent: `VICTORY_PRESENT_RELEASE=2` in play-1080p.sh (issue #60, runs 716-723, 2026-12-03)
 
 - **What.** The title waiting at its present goes on once the present ahead of it is being done
   or has at most `n` submissions in front of it in the line, never with two presents ahead
@@ -3220,8 +3220,18 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   | p90 (the slowest tenth) fps | 34.7 -> 36.5 (**+1.7 ± 0.3**) | 34.5 -> 36.0 (**+1.5 ± 0.1**) |
 
   Frames come more evenly; their mean does not change, and the median frame is slower.
-- **Off by default**: the agreed test was "the p90 better with the median not worse"; the
-  median is worse in 717. `VICTORY_PRESENT_RELEASE=2` for steadier frames.
+- **Again, with the view held** (`town-keys-still-awake.txt`), and at the boat, runs 720-723
+  (`VICTORY_TITLE_FREE=0`):
+
+  | | median fps | slowest tenth (p90) fps |
+  |---|---|---|
+  | 720, town | 43.8 -> 43.6 (-0.2 ± 0.2) | 39.5 -> 40.7 (**+1.2 ± 0.4**) |
+  | 721, town | 44.1 -> 43.8 (-0.3 ± 0.3) | 39.5 -> 39.8 (+0.3 ± 0.2) |
+  | 722, boat | 45.7 -> 48.3 (**+2.6 ± 1.0**) | (cutscenes: ± 5) |
+  | 723, boat | 43.8 -> 47.5 (**+3.7 ± 0.9**) | (± 8) |
+
+- **On in play-1080p.sh** (`VICTORY_PRESENT_RELEASE=2`), on the owner's word: steadier frames are
+  worth a median under 1 fps lower in town, and the boat gains outright. Unset: as before.
 
 ### The title's threads on every processor: `VICTORY_TITLE_FREE` (issue #60, runs 718-719, 2026-12-03)
 

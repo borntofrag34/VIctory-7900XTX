@@ -96,6 +96,11 @@
 #                                     frame -1.73 ± 0.40 ms on draws (runs 698-701), same pictures
 #                                     (703). Unset: as before; =<file>: places read from (and learnt
 #                                     into) that file, outside the tree
+#   VICTORY_PRESENT_RELEASE=2         the title's present goes once the present ahead has at most two
+#                                     submissions left to send (Androtim/MiniVI 405926d6): town, the
+#                                     slowest tenth of frames +0.3 to +1.7 fps, the median -0.2 to
+#                                     -0.9 fps (runs 716-717, 720-721); boat, the median +2.6 and
+#                                     +3.7 fps (722-723). Unset: as before (issue #60)
 #   VICTORY_TEXTURE_ROOM_PERCENT=97   new textures picked by index made up to 97 % of the card's
 #                                     budget, not 90: the boat save's pool scene stood at 13.8-
 #                                     13.9 GB of 15.35, just past the line, and every new texture
@@ -183,5 +188,5 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
-    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 VICTORY_AMBIENT_ALPHA=1 VICTORY_DIRECT_PROTECT=1 VICTORY_GUARD_SPIN=200 VICTORY_WRITE_SITES=auto \
+    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 VICTORY_AMBIENT_ALPHA=1 VICTORY_DIRECT_PROTECT=1 VICTORY_GUARD_SPIN=200 VICTORY_WRITE_SITES=auto VICTORY_PRESENT_RELEASE=2 \
     "${fsr[@]}" "${settings[@]}"
