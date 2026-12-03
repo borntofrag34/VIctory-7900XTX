@@ -78,6 +78,13 @@
 #                                     and haze in a car at night gone, outdoors the same (runs
 #                                     688-690, issue #99; lobomfz/VIctory-xmem PR 186).
 #                                     VICTORY_AMBIENT_ALPHA=0 as a KEY=VALUE: as before
+#   VICTORY_DIRECT_PROTECT=1          the guards make title pages shown with the host's mmap
+#                                     read-only and writable again with the host's own mprotect,
+#                                     not VirtualProtect through Wine's lock of all memory (after
+#                                     LloydNicholson/VIctory-Linux e8bf2982): 99.5 % of the changes;
+#                                     town -0.77 ± 0.48 ms a frame on draws over four runs, about
+#                                     1 ms less changing protections, pictures the same (runs
+#                                     691-696, issue #59). VICTORY_DIRECT_PROTECT=0: as before
 #   VICTORY_TEXTURE_ROOM_PERCENT=97   new textures picked by index made up to 97 % of the card's
 #                                     budget, not 90: the boat save's pool scene stood at 13.8-
 #                                     13.9 GB of 15.35, just past the line, and every new texture
@@ -165,5 +172,5 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
-    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 VICTORY_AMBIENT_ALPHA=1 \
+    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 VICTORY_AMBIENT_ALPHA=1 VICTORY_DIRECT_PROTECT=1 \
     "${fsr[@]}" "${settings[@]}"

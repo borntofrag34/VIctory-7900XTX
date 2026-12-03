@@ -3099,6 +3099,31 @@ cost nothing on the frame and leave the picture as it was. One commit each.
 - **Not checked.** The prison's interiors, and indoor emissives (phone screens) without the
   irradiance cache's rooms (kcdev1 `VICTORY_CACHE_ROOMS`, a separate and larger port).
 
+### The guards' protection changes without Wine: `VICTORY_DIRECT_PROTECT=1` in play-1080p.sh (issue #59 source 7, runs 691-696, 2026-12-03)
+
+- **What.** The guards made title pages read-only and writable again with `VirtualProtect`, which
+  under Wine takes the lock of all memory that every write fault, query and write-watch asking of
+  the process takes too. Pages shown with the host's `mmap` (`wine_map`) now change with the C
+  library's own `mprotect`, found as `mmap` is (LloydNicholson/VIctory-Linux e8bf2982, re-done on
+  our `wine_map` instead of a unix library). Wine's books keep them read-write: those reservations
+  have no write watch, so a write fault reaches our handler as before (unit test
+  `a_page_made_read_only_without_wine_faults_to_our_handler`). Only for a range wholly in one
+  `VIEW_SPACE` reservation and shown as views; opened the way it was closed (`DIRECTLY`), and
+  forgotten where Wine sets the protection again (remap, unmap, free). Two guards theirs lacks:
+  `writable()` never trusts Wine for such a block (else a fault that finds nothing to open would
+  be resumed for ever), and nothing outside those reservations goes the direct way (a write-watched
+  page made read-only behind Wine's back loops in Wine's fault handler). Read once, not A/B-able.
+- **It acts.** 2.9 million changes the direct way against 16,000 through Wine in 150 s (run 695).
+- **Town**, Gapfels' save standing still, four runs off/on/on/off (691-694): fitted on draws,
+  **-0.77 ± 0.48 ms a frame**; protection changes 5.8-6.2 -> 4.7-5.7 ms a frame (all threads),
+  waiting for the guards 17.9-19.4 -> 13.7-17.0 ms, submitting thread the same. A change costs
+  about as much as before: the kernel's `mprotect` of a 64 KiB block in a large mapping, not Wine's
+  lock, is most of it here. Run 691 (off) ended at 238 s on the title's own breakpoint
+  (`0x80000003` at image+0x2215c40, seen 7 times before, in runs 556-566).
+- **Boat** (696, on): 28.4 ms as run 687, guards 4.8 ms; frames 140-160 s the same as run 689's
+  (mean brightness within 0.01). No fault, no device lost, no amdgpu timeout in five runs on.
+- Kept on by the rule for neutral changes (acts, costs nothing, same picture); `=0` as before.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
