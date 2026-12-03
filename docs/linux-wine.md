@@ -3141,6 +3141,36 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   (`Bits::all`) instead of counting its blocks one by one (TaynanGT/Vice-Tay 20c5818d), the empty
   range kept true as the count had it (unit test `all_says_what_the_count_said`).
 
+### The flag stores that change nothing: `VICTORY_WRITE_SITES=auto` in play-1080p.sh (issue #59, runs 698-703, 2026-12-03)
+
+- **What.** The title raises "drawn this frame" flags in its objects at nearly every use
+  (`or byte [r9+9eh], 1` at image offset `0x4e9d2ae`, `or byte [r9+31h], 80h` at `0x4e9d821` in
+  the retail build), in memory the guards keep read-only: a guard fault, a copy and a guard again
+  for a byte that mostly stays as it was. `write_sites` (in the tree since #8, never measured here)
+  makes such a store look at the byte first. `VICTORY_WRITE_SITES=auto` gives it those two places
+  when the image's hash is the retail build's (`RETAIL_FLAG_STORES` in `apps/victory/src/run.rs`;
+  per-build offsets under our name, docs/asset-policy.md), without a file and without learning;
+  `=<file>` as before. After TrustNo1-Coder/Darner 5f72767b (`DARNER_WRITE_SITES=auto`): write
+  faults above 4 GiB 53-63k -> 16-23k per 10 s on their Windows machine.
+- **Town**, Gapfels' save standing still, four runs off/on/on/off with the two places in a file
+  (698-701, `places=2`): guard faults **310 -> 145** a frame, waiting for the guards
+  **14 -> 5.4 ms** a frame on all threads, changing protections 7.0 -> 4.0 ms, blocks made
+  read-only 335 -> 167; fitted on draws, **frame -1.73 ± 0.40 ms**.
+- **Boat** (703, `auto`): `places=2`; 29.0 ms against 28.4 (696), guards 3.6 against 4.8 ms;
+  frames 140-160 s the same as 696's (median rmse 0.017 at 240x135). No fault, no amdgpu timeout.
+
+### A fault asks about its one page: `VICTORY_PAGE_ASK` (issue #59, run 702, 2026-12-03)
+
+- **What.** `writable()` (the fault handler, when another thread may have opened the block) and
+  `readable_view()` ask `QueryWorkingSetEx` about the one page first, `VirtualQuery` about its
+  region only when the page is not in memory (readmet3xt-lab/foxhound a4354ff, from
+  ProjectLeonida/mandy 8361d0374). Wine fills the page's protection and its shared bit (unit test
+  `a_fault_asks_about_its_one_page` passes under Wine). On in the code, `=0` as before; A/B-able.
+  Its `VICTORY_SECTION_MB` half is not ported (not with port 1, not under Wine).
+- **Town** (702, A/B, with the three above): about half the questions answered by the page
+  (132,000 against 131,000 in 600 s, some 15 a frame); **frame -0.07 ± 0.08 ms**, guards the same.
+  Too few questions here to show; kept by the rule for neutral changes.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
