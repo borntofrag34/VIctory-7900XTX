@@ -39,8 +39,8 @@ mango="fps,frametime,frame_timing,gpu_stats,vram,ram,procmem,cpu_stats,fps_limit
 if [[ "${LAB_LOG:-0}" == 1 ]]; then
     logdir="${LAB_LOG_DIR:-$HOME/Games/victory-logs/lab}"
     mkdir -p "$logdir"
-    mango+=",output_folder=$logdir,autostart_log=60,log_duration=${LAB_LOG_SECONDS:-600},log_interval=0"
-    echo "MangoHud frame-time log into $logdir from 60 s, ${LAB_LOG_SECONDS:-600} s long"
+    mango+=",output_folder=$logdir,autostart_log=${LAB_LOG_FROM:-60},log_duration=${LAB_LOG_SECONDS:-600},log_interval=0"
+    echo "MangoHud frame-time log into $logdir from ${LAB_LOG_FROM:-60} s, ${LAB_LOG_SECONDS:-600} s long"
 fi
 export MANGOHUD_CONFIG="$mango"
 
