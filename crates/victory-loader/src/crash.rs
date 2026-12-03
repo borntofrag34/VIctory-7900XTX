@@ -134,6 +134,75 @@ const FATAL: [i32; 6] = [
     EXCEPTION_BREAKPOINT,
 ];
 
+/// `VICTORY_SKIP_TITLE_ASSERTS=1` (off; a diagnostic switch, not for play): a
+/// title's own `int3` that its code goes on after (the next byte an
+/// instruction, not `int3` padding) is stepped over instead of ending the
+/// process. Titles assert with `int3` and carry on when a debugger continues
+/// them: a failed check, then a jump back, a retry or a return. Each site is
+/// logged once. A check that failed may still end the run further on, so this
+/// only tells whether a run gets past an assert. From tyr0nsur/Darner 6ff7e83a
+/// (`DARNER_SKIP_TITLE_ASSERTS`), issue #102.
+fn skip_title_asserts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_SKIP_TITLE_ASSERTS").is_some_and(|v| v == "1"))
+}
+
+/// Whether the byte after a title's `int3` is code it goes on with (see
+/// [`skip_title_asserts`]): not another `int3` (padding between functions).
+fn goes_on_after(next: u8) -> bool {
+    next != 0xcc
+}
+
+/// Reads our own memory at `at` without faulting on an unmapped page.
+fn read_memory(at: u64, buf: &mut [u8]) -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut read = 0usize;
+    // SAFETY: a read into our own buffer of its length; the kernel checks
+    // the source.
+    let ok = unsafe {
+        windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+            GetCurrentProcess(),
+            at as *const _,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut read,
+        )
+    } != 0;
+    ok && read == buf.len()
+}
+
+/// Steps over a title's assert `int3` with [`skip_title_asserts`] on.
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched.
+unsafe fn skip_title_assert(info: *mut EXCEPTION_POINTERS) -> bool {
+    if !skip_title_asserts() {
+        return false;
+    }
+    // SAFETY: the system passes valid exception pointers.
+    let (record, context) = unsafe { (&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) };
+    if record.ExceptionCode != EXCEPTION_BREAKPOINT {
+        return false;
+    }
+    let at = record.ExceptionAddress as usize;
+    let mut code = [0u8; 2];
+    if !read_memory(at as u64, &mut code) || code[0] != 0xcc || !goes_on_after(code[1]) {
+        return false;
+    }
+    let Some(site) = module_of(at) else { return false };
+    if !site.starts_with("victory-image-") {
+        return false;
+    }
+    static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.contains(&at) {
+        seen.push(at);
+        tracing::warn!(site, "a title assert (int3) was stepped over (VICTORY_SKIP_TITLE_ASSERTS=1)");
+    }
+    context.Rip = at as u64 + 1;
+    true
+}
+
 /// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs
 /// lack. Does their job instead: `clzero` (`0f 01 fc`) zeroes the 64-byte
 /// line at `rax` (see [`clzero`] for the loops around it);
@@ -481,6 +550,10 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: as above.
+    if unsafe { skip_title_assert(info) } {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
+    // SAFETY: as above.
     if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
         // SAFETY: as above.
         unsafe { report("first-chance exception", info, false) };
@@ -797,6 +870,16 @@ mod tests {
         // SAFETY: a non-null entry belongs to `image`, which the lookup wrote,
         // and `BeginAddress` is an offset into that image.
         Some(image + u64::from(unsafe { (*entry).BeginAddress }))
+    }
+
+    #[test]
+    fn only_an_assert_the_title_goes_on_after_is_stepped_over() {
+        // +0x2215c40 (the heartbeat watchdog's): `cc 4c 89 f8`, int3 then `mov rax, r15`.
+        assert!(goes_on_after(0x4c));
+        // +0x19f4f58 (run 556): `cc e8 ...`, int3 then a call.
+        assert!(goes_on_after(0xe8));
+        // int3 padding between functions: never.
+        assert!(!goes_on_after(0xcc));
     }
 
     #[test]
