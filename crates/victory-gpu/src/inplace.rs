@@ -322,6 +322,10 @@ pub fn title_memory_section(section: usize, bytes: u64, committed: bool) {
 pub fn title_memory_section_gone(section: usize) {
     let whole = {
         let mut v = views_mut();
+        // Its size goes with it: a handle's number given out again names something else,
+        // which was answered with the old size (and mapped whole as a section, `beside`).
+        // After readmet3xt-lab/foxhound f6150850.
+        v.sections.retain(|s| s.0 != section);
         let at = v.whole.iter().position(|w| w.0 == section);
         at.map(|i| v.whole.swap_remove(i).1)
     };
@@ -1515,6 +1519,18 @@ pub(crate) fn tick() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A section let go takes its size with it: a handle's number made again for something
+    /// else is not answered with it.
+    #[test]
+    fn a_section_let_go_is_forgotten() {
+        // A number no real handle has.
+        let section = 0x7ff3_0000_0004_usize;
+        title_memory_section(section, 64 << 10, true);
+        assert!(views().sections.iter().any(|s| s.0 == section));
+        title_memory_section_gone(section);
+        assert!(!views().sections.iter().any(|s| s.0 == section));
+    }
 
     /// Views as the runtime tells them: a range inside one view, or over
     /// views that continue each other in one section, is one run; over
