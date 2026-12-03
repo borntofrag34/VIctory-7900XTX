@@ -787,11 +787,22 @@ static BURY_SEEN: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic
 /// references).
 const BURY_MOST: u64 = 1_000_000;
 
+/// The last submission whose retired objects may be dropped once
+/// submissions up to `finished` are done, `lag` behind it: none before `lag`
+/// of them have finished. (With `saturating_sub` an object retired before
+/// the first submission, stamped 0, was dropped at the first finished one,
+/// not `lag` later: pablogonz12/Scarlight PR 372, issue #96.)
+fn buried_up_to(finished: u64, lag: u64) -> Option<u64> {
+    finished.checked_sub(lag)
+}
+
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
 /// numbers come in order, but for threads that overtake each other: one of
 /// those is dropped a little later than it could be.
 fn bury(finished: u64) {
-    let finished = finished.saturating_sub(bury_lag());
+    let Some(finished) = buried_up_to(finished, bury_lag()) else {
+        return;
+    };
     let mut ready = Vec::new();
     for part in &RETIRED {
         let mut retired = part.lock().unwrap_or_else(|e| e.into_inner());
@@ -13531,5 +13542,19 @@ mod card_compare_tests {
     fn card_copy_compare_builds_on_the_configured_device() {
         let host = super::host().expect("the hardware test requires a D3D12 device");
         let _work = host.make_card_work().expect("create the card compare pipeline and lists");
+    }
+}
+
+#[cfg(test)]
+mod bury_lag_tests {
+    use super::buried_up_to;
+
+    #[test]
+    fn nothing_is_buried_before_lag_submissions_finished() {
+        assert_eq!(buried_up_to(0, 2), None, "nothing finished");
+        assert_eq!(buried_up_to(1, 2), None, "an object retired at 0 stays until 2 finished");
+        assert_eq!(buried_up_to(2, 2), Some(0), "then those retired before the first submission");
+        assert_eq!(buried_up_to(10, 2), Some(8));
+        assert_eq!(buried_up_to(5, 0), Some(5), "no lag");
     }
 }
