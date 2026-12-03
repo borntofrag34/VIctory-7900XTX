@@ -45,6 +45,7 @@ use windows_sys::Win32::System::Memory::{
 
 type Mmap = unsafe extern "sysv64" fn(*mut c_void, usize, i32, i32, i32, i64) -> *mut c_void;
 type Close = unsafe extern "sysv64" fn(i32) -> i32;
+type Mprotect = unsafe extern "sysv64" fn(*mut c_void, usize, i32) -> i32;
 type HandleToFd = unsafe extern "C" fn(HANDLE, u32, *mut i32, *mut u32) -> i32;
 
 const PROT_READ: i32 = 1;
@@ -58,6 +59,7 @@ const MAP_NORESERVE: i32 = 0x4000;
 struct Direct {
     mmap: Mmap,
     close: Close,
+    mprotect: Mprotect,
     handle_to_fd: HandleToFd,
 }
 
@@ -77,6 +79,7 @@ static DIRECT: LazyLock<Option<Direct>> = LazyLock::new(|| {
             tracing::info!(
                 "title pages are shown with the host's mmap, beside Wine's server (VICTORY_WINE_MAP=0: as views)"
             );
+            victory_gpu::title_memory_protector(protect);
             Some(direct)
         }
         Err(why) => {
@@ -299,15 +302,16 @@ fn find() -> Result<Direct, &'static str> {
     }
     let file = host_file(path).map_err(|_| "the C library's file cannot be read")?;
     let values =
-        symbols(&file, &["mmap", "close"]).ok_or("the C library's symbols were not found")?;
+        symbols(&file, &["mmap", "close", "mprotect"]).ok_or("the C library's symbols were not found")?;
     let at = |value: usize| {
         let at = base + value;
         all.iter()
             .any(|m| m.2 && (m.0..m.1).contains(&at))
             .then_some(at)
     };
-    let (mmap, close) = at(values[0])
+    let ((mmap, close), mprotect) = at(values[0])
         .zip(at(values[1]))
+        .zip(at(values[2]))
         .ok_or("the C library's functions are not where its file says")?;
     // SAFETY: the addresses of the C library's `mmap` and `close`, in its executable mappings,
     // called as the host's calling convention has them; and ntdll's export, of this signature.
@@ -315,6 +319,7 @@ fn find() -> Result<Direct, &'static str> {
         Ok(Direct {
             mmap: std::mem::transmute::<usize, Mmap>(mmap),
             close: std::mem::transmute::<usize, Close>(close),
+            mprotect: std::mem::transmute::<usize, Mprotect>(mprotect),
             handle_to_fd: std::mem::transmute::<unsafe extern "system" fn() -> isize, HandleToFd>(
                 handle_to_fd,
             ),
@@ -484,6 +489,25 @@ pub(crate) fn show(base: usize, len: usize, fd: i32, offset: u64) -> bool {
         .is_some_and(|direct| direct.show(base, len, fd, offset))
 }
 
+/// Makes `[at, at + bytes)`, pages [`show`] put in a reservation of
+/// [`Spaces`], read-only, or read-write again (`writable`), with the host's
+/// own `mprotect`: not through Wine, whose lock of all memory every
+/// protection change, fault and query of the process takes, and whose books
+/// keep the pages read-write (such a reservation is no write-watched memory
+/// to Wine, so a write fault on one reaches the vectored handlers as before).
+/// For the GPU side's guards (`VICTORY_DIRECT_PROTECT`, after
+/// LloydNicholson/VIctory-Linux e8bf2982); the caller says the range is
+/// shown. Whether it is done.
+fn protect(at: usize, bytes: usize, writable: bool) -> bool {
+    let Some(direct) = DIRECT.as_ref() else {
+        return false;
+    };
+    let prot = if writable { PROT_READ | PROT_WRITE } else { PROT_READ };
+    // SAFETY: pages of the title's that the host's `mmap` put there (the caller looked); only
+    // their protection changes.
+    unsafe { (direct.mprotect)(at as *mut c_void, bytes, prot) == 0 }
+}
+
 /// Takes away what [`show`] put at `[base, base + len)`: reserved, as before.
 pub(crate) fn hide(base: usize, len: usize) -> bool {
     // SAFETY: a range of a reservation of the title's; under Wine a decommit maps fresh
@@ -575,6 +599,61 @@ impl Spaces {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under Wine: a page shown with the host's `mmap` and made read-only with
+    /// its `mprotect` ([`protect`]) faults on a write, and the fault reaches a
+    /// vectored handler (Wine's books keep it read-write and do not take the
+    /// fault for theirs); made read-write again, the write goes through.
+    #[test]
+    fn a_page_made_read_only_without_wine_faults_to_our_handler() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
+        use windows_sys::Win32::System::Diagnostics::Debug::{AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler};
+        static PAGE: AtomicUsize = AtomicUsize::new(0);
+        static FAULTS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
+            // SAFETY: the record the system passes.
+            let r = unsafe { &*(*info).ExceptionRecord };
+            let at = PAGE.load(Ordering::Relaxed);
+            if r.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+                && r.NumberParameters >= 2
+                && r.ExceptionInformation[0] == 1
+                && (at..at + (64 << 10)).contains(&r.ExceptionInformation[1])
+            {
+                FAULTS.fetch_add(1, Ordering::Relaxed);
+                return if protect(at, 64 << 10, true) { -1 } else { 0 };
+            }
+            0
+        }
+        let Some(direct) = DIRECT.as_ref() else {
+            return; // not under Wine, or the host's mmap is not used
+        };
+        const K64: usize = 64 << 10;
+        // SAFETY: a section and a reservation of our own, used as the title's are.
+        unsafe {
+            let section = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE | SEC_COMMIT, 0, K64 as u32, std::ptr::null());
+            assert!(!section.is_null());
+            let space = VirtualAlloc(std::ptr::null(), K64, MEM_RESERVE, PAGE_NOACCESS) as *mut u8;
+            let fd = direct.fd_of(section).expect("a descriptor");
+            assert!(direct.show(space as usize, K64, fd, 0));
+            PAGE.store(space as usize, Ordering::Relaxed);
+            let handler = AddVectoredExceptionHandler(1, Some(on_fault));
+            assert!(protect(space as usize, K64, false));
+            space.add(8).read_volatile();
+            assert_eq!(FAULTS.load(Ordering::Relaxed), 0, "reads go through");
+            space.add(8).write_volatile(0x77);
+            assert_eq!(FAULTS.load(Ordering::Relaxed), 1, "the write faulted once, to our handler");
+            assert_eq!(space.add(8).read_volatile(), 0x77);
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            VirtualQuery(space.cast(), &mut info, size_of_val(&info));
+            assert_eq!(info.Protect, PAGE_READWRITE, "Wine's books are as they were");
+            RemoveVectoredExceptionHandler(handler);
+            (direct.close)(fd);
+            assert!(hide(space as usize, K64));
+            VirtualFree(space.cast(), 0, MEM_RELEASE);
+            CloseHandle(section);
+        }
+    }
 
     #[test]
     fn a_mapping_line_is_read() {

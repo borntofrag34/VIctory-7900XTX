@@ -2608,6 +2608,119 @@ static PUBLISHED: Bits = Bits::new();
 /// no view.
 static PROTECTED: Bits = Bits::new();
 
+/// Of [`PROTECTED`], the blocks made read-only without Wine ([`direct`]):
+/// opened the same way, and never taken for writable by what Wine says of
+/// them ([`writable`]), which stays read-write.
+static DIRECTLY: Bits = Bits::new();
+/// Protection changes made the direct way and through Wine, since the start
+/// ([`set_protection`] with [`direct`] on; said at each power of two).
+static DIRECT_CHANGES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+fn count_change(directly: bool) {
+    let n = DIRECT_CHANGES[usize::from(!directly)].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n >= 1024 && n.is_power_of_two() {
+        let [d, w] = [0, 1].map(|i| DIRECT_CHANGES[i].load(std::sync::atomic::Ordering::Relaxed));
+        tracing::info!(direct = d, through_wine = w, "guards' protection changes so far (VICTORY_DIRECT_PROTECT)");
+    }
+}
+
+/// Whether any block was ever made read-only the direct way.
+static DIRECTLY_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How the runtime changes the protection of pages it shows itself in
+/// [`VIEW_SPACE`] without Wine (`victory-hle`'s `wine_map`, the host's
+/// `mprotect`): `(at, bytes, writable)`, whether done.
+static PROTECTOR: std::sync::OnceLock<fn(usize, usize, bool) -> bool> = std::sync::OnceLock::new();
+
+/// The runtime can change the protection of the title pages it shows in
+/// [`VIEW_SPACE`] without Wine, by `protector`.
+pub fn title_memory_protector(protector: fn(usize, usize, bool) -> bool) {
+    let _ = PROTECTOR.set(protector);
+}
+
+/// Whether the guards change the protection of title pages shown in
+/// [`VIEW_SPACE`] with the host's own `mprotect` (`VICTORY_DIRECT_PROTECT=1`;
+/// off unless given, and only with a [`title_memory_protector`]), not
+/// `VirtualProtect`: that one takes Wine's lock of all memory, which every
+/// write fault, query and write-watch asking of the process takes too, and
+/// changes Wine's books each time (LloydNicholson/VIctory-Linux e8bf2982,
+/// RX 9060 XT: protection changes 63 -> 29 ms of thread time a frame).
+///
+/// Wine's books keep such pages read-write. Those reservations are plain
+/// ones with no write watch, so a write fault there is handed to [`install`]'s
+/// handler as before; [`writable`] does not trust Wine for them. Read once
+/// (not A/B-able): a block is opened the way it was made read-only.
+fn direct() -> Option<fn(usize, usize, bool) -> bool> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_DIRECT_PROTECT").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(available = PROTECTOR.get().is_some(), "guards' protection changes without Wine (VICTORY_DIRECT_PROTECT)");
+        }
+        on
+    });
+    if on { PROTECTOR.get().copied() } else { None }
+}
+
+/// Whether `[start, end)` lies in one reservation of [`VIEW_SPACE`].
+fn in_one_view_space(start: usize, end: usize) -> bool {
+    if !VIEW_SPACE_ANY.load(std::sync::atomic::Ordering::Relaxed) || start >= end {
+        return false;
+    }
+    let spaces = VIEW_SPACE.read().unwrap_or_else(|e| e.into_inner());
+    let n = spaces.partition_point(|s| s.0 <= start);
+    n > 0 && end <= spaces[n - 1].1
+}
+
+/// Makes blocks `[from, to)` read-only (`writable`: read-write again): the
+/// [`direct`] way for pages shown in one [`VIEW_SPACE`] reservation (read-only)
+/// or made read-only that way (read-write), else by `VirtualProtect`. The
+/// protection they had, as `VirtualProtect` tells it (the direct way: the one
+/// Wine's books have, read-write), or `None` if not done.
+fn set_protection(from: usize, to: usize, writable: bool) -> Option<u32> {
+    use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    let (at, bytes) = (from * BLOCK, (to - from) * BLOCK);
+    if let Some(protector) = direct() {
+        let directly = (from..to).all(|block| DIRECTLY.any(block, block + 1));
+        let take = if writable {
+            directly
+        } else {
+            in_one_view_space(at, at + bytes) && crate::inplace::shows_all(at, at + bytes)
+        };
+        if take {
+            if !protector(at, bytes, writable) {
+                if !writable {
+                    // (Part of it may have changed: none read-only that the
+                    // guards do not know of.)
+                    protector(at, bytes, true);
+                }
+                return None;
+            }
+            if !writable {
+                DIRECTLY_ANY.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            count_change(true);
+            for block in from..to {
+                if writable { DIRECTLY.clear(block) } else { DIRECTLY.set(block) }
+            }
+            return Some(PAGE_READWRITE);
+        }
+        if writable && DIRECTLY.any(from, to) {
+            // Some made read-only the direct way: each block the way it was.
+            let mut old = None;
+            for block in from..to {
+                old = set_protection(block, block + 1, true).or(old);
+            }
+            return old;
+        }
+        count_change(false);
+    }
+    let mut old = 0;
+    let new = if writable { PAGE_READWRITE } else { PAGE_READONLY };
+    // SAFETY: title view memory; only its protection changes.
+    (unsafe { VirtualProtect(at as *const _, bytes, new, &mut old) } != 0).then_some(old)
+}
+
 /// The blocks the title's bytes were put in beside their guards
 /// ([`put_beside`]) and that no asking has told as written since. Such a
 /// block is as it was else: read-only, clean, and an asking that finds its
@@ -4257,6 +4370,7 @@ fn cover(g: &Guards, from: usize, to: usize, mut claims: Option<&mut Claims>) ->
 /// took it, [`open`] would have opened it. Whether it is read-only now.
 fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool {
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
+    // (`old` other than these: never the direct way, which says read-write.)
     if let Some(claims) = claims
         && !claims.holds(block)
         && !claims.try_one(block)
@@ -4277,11 +4391,10 @@ fn protect_alias(g: &Guards, block: usize, claims: Option<&mut Claims>) -> bool 
         PROTECTED.clear(block);
         return false;
     }
-    let mut old = 0;
     #[cfg(feature = "diagnostics")]
     let started = std::time::Instant::now();
-    // SAFETY: title view memory; only its protection changes.
-    let done = unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READONLY, &mut old) } != 0;
+    let got = set_protection(block, block + 1, false);
+    let (done, mut old) = (got.is_some(), got.unwrap_or(0));
     #[cfg(feature = "diagnostics")]
     {
         tally(5, 1);
@@ -4331,18 +4444,10 @@ fn protect_here(g: &Guards, from: usize, to: usize) {
             });
             return false;
         }
-        let mut old = 0;
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
-        // SAFETY: title view memory; only its protection changes.
-        let mut done = unsafe {
-            VirtualProtect(
-                (from * BLOCK) as *const _,
-                (to - from) * BLOCK,
-                PAGE_READONLY,
-                &mut old,
-            ) != 0
-        };
+        let got = set_protection(from, to, false);
+        let (mut done, mut old) = (got.is_some(), got.unwrap_or(0));
         if done && !matches!(old, PAGE_READWRITE | PAGE_READONLY) {
             // What is there is not for us to guard (code, or memory the
             // title protects itself): as it was.
@@ -4475,16 +4580,13 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         PUBLISHED.clear(block);
     }
     let unguard_one = |block: usize| {
-        let mut old = 0;
-        // SAFETY: a block we made read-only.
-        unsafe {
-            if VirtualProtect((block * BLOCK) as *const _, BLOCK, PAGE_READWRITE, &mut old) != 0
-                && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
-            {
-                // Not what we left there: the address is other memory's
-                // (code's, say), which keeps its protection.
-                VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old);
-            }
+        if let Some(mut old) = set_protection(block, block + 1, true)
+            && !matches!(old, PAGE_READONLY | PAGE_READWRITE)
+        {
+            // Not what we left there: the address is other memory's
+            // (code's, say), which keeps its protection.
+            // SAFETY: a block we made read-only.
+            unsafe { VirtualProtect((block * BLOCK) as *const _, BLOCK, old, &mut old) };
         }
         PROTECTED.clear(block);
     };
@@ -4500,11 +4602,8 @@ fn unguard(g: &Guards, blocks: &[usize]) {
         if to - from == 1 {
             unguard_one(from);
         } else {
-            let mut old = 0;
-            // SAFETY: contiguous blocks we made read-only.
-            let ok = unsafe {
-                VirtualProtect((from * BLOCK) as *const _, (to - from) * BLOCK, PAGE_READWRITE, &mut old) != 0
-            };
+            let got = set_protection(from, to, true);
+            let (ok, mut old) = (got.is_some(), got.unwrap_or(0));
             if ok && matches!(old, PAGE_READONLY | PAGE_READWRITE) {
                 for block in from..to {
                     PROTECTED.clear(block);
@@ -5048,6 +5147,7 @@ pub fn title_memory_reading_now() -> Option<Reading> {
 /// neither guarded nor writable) and a kernel read into it fail, so the
 /// write access is given back.
 pub fn title_memory_remapped(at: usize, len: usize) {
+    forget_directly(at, len);
     invalidate_res_range(at, len);
     crate::texback::remapped(at, len);
     let end = at.saturating_add(len);
@@ -5099,6 +5199,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
 /// before the unmapping would leave the address guarded, clean and known by
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
+    forget_directly(at, len);
     invalidate_res_range(at, len);
     crate::texback::remapped(at, len);
     let end = at.saturating_add(len);
@@ -5170,6 +5271,7 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    forget_directly(at, len);
     invalidate_res_range(at, len);
     if len != 0 {
         forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
@@ -5520,8 +5622,25 @@ fn not_rearmed(at: Option<usize>) {
     }
 }
 
-/// Whether `at` is committed read-write memory now.
+/// Wine sets the host's protection of `[at, at + len)` from its books again
+/// (a commit, a decommit, a release): none of it is read-only the direct way
+/// any more ([`DIRECTLY`]). A length of 0: the whole allocation at `at`.
+fn forget_directly(at: usize, len: usize) {
+    if !DIRECTLY_ANY.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let end = if len == 0 { allocation_end(at, at).max(at + 1) } else { at.saturating_add(len) };
+    for block in DIRECTLY.set_in(at / BLOCK, end.div_ceil(BLOCK)).collect::<Vec<_>>() {
+        DIRECTLY.clear(block);
+    }
+}
+
+/// Whether `at` is committed read-write memory now. (Not a block made
+/// read-only without Wine, [`DIRECTLY`], whatever Wine says of it.)
 fn writable(at: usize) -> bool {
+    if DIRECTLY.any(at / BLOCK, at / BLOCK + 1) {
+        return false;
+    }
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
     };

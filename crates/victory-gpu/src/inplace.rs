@@ -288,6 +288,20 @@ struct Views {
     whole: Vec<(usize, usize)>,
 }
 
+/// Whether views the runtime told of cover all of `[start, end)` (after
+/// LloydNicholson/VIctory-Linux e8bf2982).
+pub(crate) fn shows_all(start: usize, end: usize) -> bool {
+    let v = views();
+    let mut at = start;
+    while at < end {
+        match v.views.range(..=at).next_back() {
+            Some((&base, view)) if base + view.0 > at => at = base + view.0,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Read by many threads at once (write faults, landings), changed when the
 /// runtime maps or unmaps.
 static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
