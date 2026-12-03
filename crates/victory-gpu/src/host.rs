@@ -3248,6 +3248,12 @@ struct Deferred {
     /// Scratch memory [`HostList::fill_scratch`] fills since the list last
     /// wrote title memory (source, bytes): its host address.
     filled: std::collections::HashMap<(usize, usize), u64, std::hash::BuildHasherDefault<AddressHash>>,
+    /// Table constant buffers [`HostList::constants`] filled since the list
+    /// last wrote title memory (source, bytes, the source the fill reads):
+    /// the scratch buffer and address they were filled into and the fill's
+    /// step in `copies`, whose slots any other table showing the same bytes
+    /// joins (`VICTORY_CONSTANTS_ONCE`).
+    constants: std::collections::HashMap<(usize, usize, usize), (ID3D12Resource, u64, usize), std::hash::BuildHasherDefault<AddressHash>>,
     /// Textures whose contents the list brings up to date.
     textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
     /// Bottom-of-pipe writes, done once the list has run: address, what,
@@ -3289,6 +3295,7 @@ impl Deferred {
         self.refreshed.clear();
         self.gpu_written.clear();
         self.filled.clear();
+        self.constants.clear();
     }
 
     /// Clears all per-recording entries while retaining allocated backing
@@ -3316,6 +3323,7 @@ impl Deferred {
         self.refreshed.clear();
         self.gpu_written.clear();
         self.filled.clear();
+        self.constants.clear();
         self.textures.clear();
         self.writes.clear();
         self.backs.clear();
@@ -4849,6 +4857,38 @@ impl RelayBack {
             let _ = (from, to);
         }
     }
+}
+
+/// Table constant buffers asked of [`HostList::constants`] since the last
+/// [`constants_line`]: asked, of them filled, and the bytes of each.
+static CONSTANTS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn count_constants(len: usize, filled: bool) {
+    CONSTANTS[0].fetch_add(1, Ordering::Relaxed);
+    CONSTANTS[2].fetch_add(len as u64, Ordering::Relaxed);
+    if filled {
+        CONSTANTS[1].fetch_add(1, Ordering::Relaxed);
+        CONSTANTS[3].fetch_add(len as u64, Ordering::Relaxed);
+    }
+}
+
+/// For the frame-rate line: the table constant buffers asked a frame, and
+/// how many were filled (the rest joined a fill of the same bytes).
+fn constants_line(frames: f64) {
+    let c = CONSTANTS.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames);
+    if c[0] == 0.0 {
+        return;
+    }
+    tracing::info!(
+        "table constant buffers per frame: {:.0} asked ({:.0} KB), {:.0} filled ({:.1} %, {:.0} KB); the rest joined a fill of \
+         the same bytes (VICTORY_CONSTANTS_ONCE, now {})",
+        c[0],
+        c[2] / 1024.0,
+        c[1],
+        100.0 * c[1] / c[0],
+        c[3] / 1024.0,
+        if crate::toggled!("VICTORY_CONSTANTS_ONCE") { "on" } else { "off" }
+    );
 }
 
 /// For the frame-rate line, with [`late`]: what the line of flights did
@@ -7974,6 +8014,13 @@ impl HostList {
             }
         }
         if !steps.is_empty() {
+            // (The constants' fills behind the place move with it.)
+            let n = steps.len();
+            for (_, _, step) in deferred.constants.values_mut() {
+                if *step >= at {
+                    *step += n;
+                }
+            }
             deferred.copies.splice(at..at, steps);
         }
     }
@@ -8757,13 +8804,43 @@ impl HostList {
         Some(gpu)
     }
 
-    /// As [`HostList::defer_fill`], for upload memory that only `slot` (a
-    /// title heap's address, and the slot) shows.
-    pub(crate) fn defer_constants(&self, dst: *mut u8, src: *const u8, len: usize, slot: (usize, u32)) {
-        let src = self.forward_fill(src as usize, len);
-        self.deferred()
-            .copies
-            .push(Step::Fill(dst as usize, src, len, Some(card_steps::FillTo::Slot(slot.0, slot.1))));
+    /// The scratch memory a table constant buffer of `len` bytes at `src`
+    /// is filled into at the list's submission, as [`HostList::defer_fill`]
+    /// (its buffer and address), for upload memory that only `slot` (a title
+    /// heap's address, and the slot) shows. With `VICTORY_CONSTANTS_ONCE`
+    /// (on; `=0`: a fill each, as before; A/B-able) the same bytes asked
+    /// again before the list next writes title memory get the first fill's
+    /// memory, and `slot` joins that fill: the fills run in the steps' order
+    /// at submission and no step between the two writes title memory
+    /// ([`Deferred::title_written`]), so a second fill would copy the same
+    /// bytes. After ProjectLeonida/mandy 357c7102 (TheGeogeo): standing in
+    /// the world 71 % of these fills repeated bytes already filled in their
+    /// list; RX 6800 at the boat 17.08 -> 17.47 fps.
+    pub(crate) fn constants(&self, src: *const u8, len: usize, slot: (usize, u32)) -> Option<(ID3D12Resource, u64)> {
+        let from = self.forward_fill(src as usize, len);
+        let key = (src as usize, len, from);
+        let once = crate::toggled!("VICTORY_CONSTANTS_ONCE");
+        if once {
+            let mut deferred = self.deferred();
+            let deferred = &mut *deferred;
+            if let Some((buffer, gpu, step)) = deferred.constants.get(&key)
+                && let Some(Step::Fill(_, at, n, Some(card_steps::FillTo::Slots(slots)))) = deferred.copies.get_mut(*step)
+                && (*at, *n) == (from, len)
+            {
+                slots.push(slot);
+                count_constants(len, false);
+                return Some((buffer.clone(), *gpu));
+            }
+        }
+        let (buffer, gpu, dst) = self.scratch_held(len as u64)?;
+        let mut deferred = self.deferred();
+        deferred.copies.push(Step::Fill(dst as usize, from, len, Some(card_steps::FillTo::Slots(vec![slot]))));
+        count_constants(len, true);
+        if once {
+            let step = deferred.copies.len() - 1;
+            deferred.constants.insert(key, (buffer.clone(), gpu, step));
+        }
+        Some((buffer, gpu))
     }
 
     /// As [`HostList::defer_fill`], for the beginning of a buffer
@@ -11448,6 +11525,7 @@ impl Meter {
             crate::shadow::exact_line(frames);
             crate::descriptor::sync_line(frames);
             late_line(frames);
+            constants_line(frames);
             crate::queue::behind_line(frames);
             card_clock_line(frames, ms);
             upq::line(frames);
