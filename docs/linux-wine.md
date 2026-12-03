@@ -3124,6 +3124,23 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   (mean brightness within 0.01). No fault, no device lost, no amdgpu timeout in five runs on.
 - Kept on by the rule for neutral changes (acts, costs nothing, same picture); `=0` as before.
 
+### Spinning on the guards' lock: `VICTORY_GUARD_SPIN=200` in play-1080p.sh (issue #59 source 5, run 697, 2026-12-03)
+
+- **What.** A thread that finds `GUARDS` taken (`guards()`, `guards_shared()`) tries it again,
+  awake, for up to `VICTORY_GUARD_SPIN` microseconds (at most 1000) before sleeping on it: asleep,
+  a waiter under Wine pays a futex round trip each way, and most holds last a few microseconds
+  (trustno1-coder/VIctory-NVIDIA PR 3523; dankxylese/leotux 766afdb5). Unset or 0: as before.
+  A/B-able (`VICTORY_AB=10,VICTORY_GUARD_SPIN`, 200 us in the phases that have it).
+- **Town**, Gapfels' save standing still, with `VICTORY_DIRECT_PROTECT=1`, 44 phases of 10 s:
+  waiting for the guards (tally) **19.5 -> 12.0 ms** a frame on all threads, time in the waits
+  58.6 -> 51.9 ms, waits 563 -> 677 (a spin that gives up is counted too); changing protections
+  6.0 -> 6.7 ms, kernel askings 2.2 -> 2.6 ms; **frame -0.08 ± 0.61 ms** (pairs -0.08 ± 0.22).
+  The card paces town, so the waits it saves give no frame. CPU time spent spinning not measured.
+- Kept on by the rule for neutral changes; `=0` as before.
+- With it, `guard()`'s test that a range is clean whole reads the clean set's words
+  (`Bits::all`) instead of counting its blocks one by one (TaynanGT/Vice-Tay 20c5818d), the empty
+  range kept true as the count had it (unit test `all_says_what_the_count_said`).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
