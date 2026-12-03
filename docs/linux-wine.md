@@ -3080,6 +3080,25 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   heap fix sleeps here). Unit tests of the fixes pass under Wine; the 7 tests that fail in
   `victory-gpu`, `victory-hle` and `victory-loader` fail the same at 12ad82576.
 
+### Particles, smoke and dust indoors no longer lit by the sky: `VICTORY_AMBIENT_ALPHA=1` in play-1080p.sh (issue #99, runs 688-690, 2026-12-03)
+
+- **What.** The title lights transparent surfaces and particles from a volume its rays fill
+  (`CS_SpatialFilterAlpha`, 32x16x64, R11G11B10, table 1 dword 24). Without rays it keeps the
+  sky's light everywhere. Right after that program, `ambient::Role::Alpha` bounds it to
+  `VICTORY_AMBIENT_ALPHA` times the light around, with the same pass as `VICTORY_AMBIENT_AIR`
+  (lobomfz/VIctory-xmem PR 186 by Spel0, e5a00326a; zocram4cc 5477bfd8; after KyleS98/VIctory-Neo
+  a6e85c6). Reimplemented (our `ambient.rs` lacks their reflection roles); A/B-able.
+- **Do we see it? Yes.** Boat save, the same frames at 0 and 1 (runs 688, 689): over Lucia's
+  interview room a pale violet veil covers the whole background at 0; at 1 the room is dim and
+  the window's light beam shows (frame 4096, mean brightness 0.159 -> 0.075). A slight haze in the
+  car at night goes too (frame 1024). Outdoors (chapter card, iguana, road, pool, boat), matched
+  frames move by -0.003 to +0.000 in mean brightness. The pass found its volume (32x16) and ran.
+- **Cost.** Town, Gapfels' save standing still, `VICTORY_AB=10,VICTORY_AMBIENT_ALPHA` (run 690):
+  +0.19 ± 0.39 ms a frame fitted on draws, nothing measurable. The log does not show whether the
+  title ran that program in town. No fault, no amdgpu timeout.
+- **Not checked.** The prison's interiors, and indoor emissives (phone screens) without the
+  irradiance cache's rooms (kcdev1 `VICTORY_CACHE_ROOMS`, a separate and larger port).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

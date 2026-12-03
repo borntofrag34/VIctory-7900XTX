@@ -72,6 +72,12 @@
 #                                     draws over eight runs, picture the same in town and in the
 #                                     boat save (runs 673-681, issue #96; Darner ee4bfd2b).
 #                                     VICTORY_ALIAS_SHARE=0 as a KEY=VALUE: as before
+#   VICTORY_AMBIENT_ALPHA=1           the light volume of particles, smoke and dust (the title's
+#                                     CS_SpatialFilterAlpha, no rays here) bounded to the light
+#                                     around, as the air's: a pale veil over the interview room
+#                                     and haze in a car at night gone, outdoors the same (runs
+#                                     688-690, issue #99; lobomfz/VIctory-xmem PR 186).
+#                                     VICTORY_AMBIENT_ALPHA=0 as a KEY=VALUE: as before
 #   VICTORY_TEXTURE_ROOM_PERCENT=97   new textures picked by index made up to 97 % of the card's
 #                                     budget, not 90: the boat save's pool scene stood at 13.8-
 #                                     13.9 GB of 15.35, just past the line, and every new texture
@@ -159,5 +165,5 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
-    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 \
+    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 VICTORY_AMBIENT_ALPHA=1 \
     "${fsr[@]}" "${settings[@]}"
