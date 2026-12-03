@@ -3171,6 +3171,23 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   (132,000 against 131,000 in 600 s, some 15 a frame); **frame -0.07 ± 0.08 ms**, guards the same.
   Too few questions here to show; kept by the rule for neutral changes.
 
+### Joined parts in one call to the queue: `VICTORY_PARTS_ONE_CALL` (issue #60, runs 704-707, 2026-12-03)
+
+- **What.** The joined parts of a submission (`VICTORY_JOIN_PARTS`) went to the queue a call
+  each; now in one call, each part's first list behind a wait for all work at the start of its
+  prelude (after mich0206/AntoninMichelq 2cc6fa38, `VICTORY_PART_CALLS`; our branch
+  `i60-parts-one-call`, 8bd76d9b, measured now). On in the code, `=0` as before; A/B-able.
+- **Town**, Gapfels' save standing still, two A/B runs in both orders (704, 706; 705 lost to
+  other load on the machine, residual sd 11 ms): calls to the queue **40 -> 18** a frame for ~310
+  lists, 22 waits for all work; frame **-0.24 ± 0.07** and **-0.24 ± 0.14 ms** (medians fitted on
+  draws), about **+0.6 fps** at ~49 fps; the submitting thread waits for the card 4.3 -> 3.65 ms;
+  the card 99 % busy either way.
+- **Boat** (707, on): 28.7 ms as 703 (29.0); frames 140-160 s the same as 703's (median rmse
+  0.010 at 240x135); no device lost, no amdgpu timeout. One run, not a series by turns (#77).
+- With it, `descriptor::in_shader_heap` takes no empty range and saturates its end
+  (ProjectLeonida/mandy cb30a595, after TaynanGT/Vice-Tay 0f102de): a copy of 0 bytes into a
+  placed shader-visible heap no longer makes the next submission wait a heap sync; unit test.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
