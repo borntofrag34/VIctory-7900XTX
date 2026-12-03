@@ -340,7 +340,11 @@ pub(crate) fn round_mark() -> u64 {
 /// shader-visible heap of descriptors.
 #[cfg(windows)]
 pub(crate) fn in_shader_heap(at: usize, len: usize) -> bool {
-    let (from, to) = (at as u64, at as u64 + len as u64);
+    // A copy of no bytes touches no heap, wherever it starts.
+    if len == 0 {
+        return false;
+    }
+    let (from, to) = (at as u64, (at as u64).saturating_add(len as u64));
     SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner()).iter().any(|&(start, end, _)| from < end && start < to)
 }
 
@@ -2574,5 +2578,26 @@ mod tests {
         for h in handles {
             h.join().unwrap();
         }
+    }
+
+    /// A copy of no bytes that starts inside a placed shader-visible heap
+    /// touches none of it (renderer port #7 then asks no journal round for
+    /// it), and a length that runs past the top of memory does not
+    /// overflow. After ProjectLeonida/mandy cb30a595, itself after
+    /// ahmetbagci's fix in TaynanGT/Vice-Tay (0f102de).
+    #[cfg(windows)]
+    #[test]
+    fn in_shader_heap_takes_no_empty_range_and_does_not_overflow() {
+        let mut memory = vec![0u8; 64 * 32];
+        let address = memory.as_mut_ptr() as usize;
+        let desc = HeapDesc { kind: VIEWS_KIND, count: 64, flags: SHADER_VISIBLE, nodes: 1 };
+        let mut h: This = std::ptr::null();
+        assert_eq!(create(desc, Placement { address: address as u64, size: 64 * 32 }, &mut h), S_OK);
+        assert!(in_shader_heap(address + 32, 32));
+        assert!(!in_shader_heap(address + 32, 0), "no bytes copied");
+        assert!(!in_shader_heap(address, 0), "no bytes copied, at its start");
+        assert!(in_shader_heap(address + 32, usize::MAX), "to the top of memory");
+        assert!(!in_shader_heap(usize::MAX, 1));
+        assert_eq!(release(h), 0);
     }
 }
