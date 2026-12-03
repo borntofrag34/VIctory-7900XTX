@@ -3030,6 +3030,26 @@ texture all six ways there and reads words written as R32_UINT back through R9G9
   water as before; every pair shared, no copy, no fault. No hang or reset of the card in the nine
   runs.
 
+### Issue #96's other points: the translator's native bit-field extract left out; two small preventive fixes kept (runs 682-685, 2026-12-03)
+
+- **`v_bfe_u32/i32` as DXIL `Ubfe`/`Ibfe` and integer min/max/min3/max3/med3 as
+  `IMax/IMin/UMax/UMin`** (readmet3xt-lab/foxhound PR 381; their RTX 3060 under Windows: card
+  95 -> 84 % busy). 18,565 of 25,694 programs change, 195 refused as before; `valu_tests` 40 of 40
+  on the card (WARP is not there under Wine), with the bit-field edges (offset + width past 32,
+  width 0 and 32). Town, standing still, old and new build by turns with `seq-runs.sh` (both with
+  `VICTORY_ALIAS_SHARE=1`): **+1.10 ± 0.23 ms a frame with it** fitted on draws from second 100
+  (+0.90 ± 0.22 from 130, +1.20 ± 0.28 from 60); by thousands of draws +0.9 (3k), +1.0 (4k),
+  -0.3 (7k). Slower here: not merged, kept on the fork's branch `i96-bfe-held`. Not split: min/max
+  alone was not measured (on RADV, NIR likely made `imin`/`imax` of the compare and select already).
+- **`bury()` drops nothing before `lag` submissions have finished** (pablogonz12/Scarlight PR 372):
+  `checked_sub` instead of `saturating_sub`, so an object retired before the first submission
+  (stamped 0) waits `lag` like the others. Unit test; runs 683-684 started and ran with it, no
+  fault.
+- **`victory warm` puts only a crash or a hang of the compiler in `warm-bad.txt`**
+  (lobomfz/VIctory-xmem PR 81): an ordinary exit code (a full disk gives 2) is no longer written,
+  and such lines already there are passed over by the warm and by the runtime
+  (`known::bad_line_key`). Unit tests. No `warm-bad.txt` on this machine.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
