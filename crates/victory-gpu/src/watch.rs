@@ -3461,12 +3461,54 @@ static GUARDS: RwLock<Guards> = RwLock::new(Guards {
     opened: Mutex::new(std::collections::HashMap::with_hasher(std::hash::BuildHasherDefault::new())),
 });
 
+/// How long a thread that finds the guards' lock taken tries it again,
+/// awake, before it sleeps on it, in microseconds (`VICTORY_GUARD_SPIN=<us>`,
+/// at most 1000; unset or 0: not at all, as before; under `VICTORY_AB` naming
+/// it, 200 in the phases that have it on when no number is set). Asleep, a
+/// waiter under Wine costs a futex round trip each way, and some 400 waits a
+/// frame in town are for holds of a few microseconds (trustno1-coder/VIctory-NVIDIA
+/// PR 3523; dankxylese/leotux 766afdb5 per shard).
+fn guard_spin() -> u64 {
+    static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        std::env::var("VICTORY_GUARD_SPIN").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).min(1000)
+    });
+    #[cfg(feature = "diagnostics")]
+    match crate::ab::pick("VICTORY_GUARD_SPIN") {
+        Some(true) if set == 0 => return 200,
+        Some(false) => return 0,
+        _ => {}
+    }
+    set
+}
+
+/// `take` again, awake, for up to [`guard_spin`] microseconds; `None` if it
+/// never gave the lock.
+fn spun<T>(take: impl Fn() -> Option<T>) -> Option<T> {
+    let most = guard_spin();
+    if most == 0 {
+        return None;
+    }
+    let began = std::time::Instant::now();
+    loop {
+        for _ in 0..32 {
+            std::hint::spin_loop();
+        }
+        if let Some(g) = take() {
+            return Some(g);
+        }
+        if began.elapsed().as_micros() as u64 >= most {
+            return None;
+        }
+    }
+}
+
 /// The guards, alone.
 fn guards() -> std::sync::RwLockWriteGuard<'static, Guards> {
     if let Ok(g) = GUARDS.try_write() {
         return g;
     }
-    waited(3, || GUARDS.write().unwrap_or_else(|e| e.into_inner()))
+    waited(3, || spun(|| GUARDS.try_write().ok()).unwrap_or_else(|| GUARDS.write().unwrap_or_else(|e| e.into_inner())))
 }
 
 /// `VICTORY_GUARDS_SKIP=0`: [`title_memory_written`] and
@@ -3487,7 +3529,7 @@ fn guards_shared() -> std::sync::RwLockReadGuard<'static, Guards> {
     if let Ok(g) = GUARDS.try_read() {
         return g;
     }
-    waited(3, || GUARDS.read().unwrap_or_else(|e| e.into_inner()))
+    waited(3, || spun(|| GUARDS.try_read().ok()).unwrap_or_else(|| GUARDS.read().unwrap_or_else(|e| e.into_inner())))
 }
 
 /// The 4 KiB pages of title memory that what shaders wrote was put into,
@@ -5661,6 +5703,39 @@ pub(crate) fn lock_standing_asking() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[cfg(test)]
+mod clean_all_tests {
+    use super::Blocks;
+
+    /// `Bits::all` over a range says what counting its blocks one by one said,
+    /// the empty range (true by the count) left to the caller (after
+    /// TaynanGT/Vice-Tay 20c5818d).
+    #[test]
+    fn all_says_what_the_count_said() {
+        let b = Blocks::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let base = 3 * Blocks::IN_PIECE - 300;
+        for _ in 0..400 {
+            let at = base + (next() % 600) as usize;
+            if next() % 3 == 0 { b.remove(at); } else { b.insert(at); }
+        }
+        for _ in 0..4000 {
+            let first = base + (next() % 600) as usize;
+            let last = first + (next() % 140) as usize;
+            let counted = b.range(first..last).count() == last - first;
+            assert_eq!(first >= last || b.0.all(first, last), counted, "{first}..{last}");
+        }
+        b.insert_all(base..base + 200);
+        assert!(b.0.all(base, base + 200) && b.0.all(base + 63, base + 129));
+    }
+}
+
+#[cfg(test)]
 mod parts_tests {
     use super::*;
 
@@ -5699,39 +5774,6 @@ mod parts_tests {
         // A page never written before: what was not named was never written.
         assert_eq!(j.note(9, 0b100, 9), 0);
         assert_eq!(j.parts_since(9, 5), 0b100);
-    }
-}
-
-#[cfg(test)]
-mod clean_all_tests {
-    use super::Blocks;
-
-    /// `Bits::all` over a range says what counting its blocks one by one said,
-    /// the empty range (true by the count) left to the caller (after
-    /// TaynanGT/Vice-Tay 20c5818d).
-    #[test]
-    fn all_says_what_the_count_said() {
-        let b = Blocks::new();
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        let base = 3 * Blocks::IN_PIECE - 300;
-        for _ in 0..400 {
-            let at = base + (next() % 600) as usize;
-            if next() % 3 == 0 { b.remove(at); } else { b.insert(at); }
-        }
-        for _ in 0..4000 {
-            let first = base + (next() % 600) as usize;
-            let last = first + (next() % 140) as usize;
-            let counted = b.range(first..last).count() == last - first;
-            assert_eq!(first >= last || b.0.all(first, last), counted, "{first}..{last}");
-        }
-        b.insert_all(base..base + 200);
-        assert!(b.0.all(base, base + 200) && b.0.all(base + 63, base + 129));
     }
 }
 
