@@ -1702,6 +1702,22 @@ pub(crate) fn wide_back() -> bool {
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// Runs `work` on a kept thread for [`wide`] or [`wide_each`]; a panic is caught, said as an
+/// error, and its work left undone, so the job is counted done all the same. Uncaught, the
+/// count stayed above zero for good and the thread waiting for it, which holds the submission's
+/// lock, waited for ever (a picture that stands still), and the kept thread was gone. The panic
+/// hook has already logged it with its place. After readmet3xt-lab/foxhound 889e88a7.
+fn caught(work: impl FnOnce()) {
+    if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        let what = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        tracing::error!(what, "a job spread over threads panicked: its work is left undone");
+    }
+}
+
 /// Threads kept for [`wide`]: what they are to do, and the word that there
 /// is something.
 struct Workers {
@@ -1788,7 +1804,8 @@ fn workers() -> &'static Workers {
 }
 
 /// Runs `jobs` on the kept threads and on this one, and returns when all
-/// of them are done. The jobs copy and compare memory; they do not panic.
+/// of them are done. The jobs copy and compare memory; one that panics on
+/// a kept thread is counted done and said ([`caught`]).
 fn wide(jobs: Vec<Job>) {
     if jobs.len() < 2 {
         for job in jobs {
@@ -1805,7 +1822,7 @@ fn wide(jobs: Vec<Job>) {
             let left = left.clone();
             workers.there.fetch_add(1, Ordering::AcqRel);
             queue.push_back(Box::new(move || {
-                job();
+                caught(job);
                 let mut n = left.0.lock().unwrap_or_else(|e| e.into_inner());
                 *n -= 1;
                 if *n == 0 {
@@ -1894,13 +1911,15 @@ pub(crate) fn wide_each(n: usize, work: impl Fn(usize) + Send + Sync + 'static) 
             let state = state.clone();
             workers.there.fetch_add(1, Ordering::AcqRel);
             queue.push_back(Box::new(move || {
-                loop {
-                    let i = state.next.fetch_add(1, Ordering::Relaxed);
-                    if i >= n {
-                        break;
+                caught(|| {
+                    loop {
+                        let i = state.next.fetch_add(1, Ordering::Relaxed);
+                        if i >= n {
+                            break;
+                        }
+                        (state.work)(i);
                     }
-                    (state.work)(i);
-                }
+                });
                 if state.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
                     let _g = state.done_lock.lock().unwrap_or_else(|e| e.into_inner());
                     state.done.notify_one();
@@ -6737,4 +6756,53 @@ pub(crate) fn near(va: u64) -> String {
         ));
     }
     text
+}
+
+#[cfg(test)]
+mod wide_panic_tests {
+    use super::{Job, wide, wide_each};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A job that panics is counted done: `wide` returns, the other jobs ran, and the kept
+    /// threads still take work afterwards. Likewise for `wide_each` when the work panics on a
+    /// kept thread.
+    #[test]
+    fn a_job_that_panics_is_counted_done() {
+        let ran = Arc::new(AtomicUsize::new(0));
+        let jobs: Vec<Job> = (0..8)
+            .map(|i| {
+                let ran = ran.clone();
+                Box::new(move || {
+                    if i == 3 {
+                        panic!("job 3");
+                    }
+                    ran.fetch_add(1, Ordering::Relaxed);
+                }) as Job
+            })
+            .collect();
+        wide(jobs);
+        assert_eq!(ran.load(Ordering::Relaxed), 7);
+        let done = Arc::new(AtomicUsize::new(0));
+        let seen = done.clone();
+        wide_each(64, move |_| {
+            if std::thread::current().name().is_some_and(|n| n.starts_with("victory-wide")) {
+                panic!("on a kept thread");
+            }
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(done.load(Ordering::Relaxed) <= 64);
+        // Still there for the next work.
+        let ran = Arc::new(AtomicUsize::new(0));
+        let jobs: Vec<Job> = (0..8)
+            .map(|_| {
+                let ran = ran.clone();
+                Box::new(move || {
+                    ran.fetch_add(1, Ordering::Relaxed);
+                }) as Job
+            })
+            .collect();
+        wide(jobs);
+        assert_eq!(ran.load(Ordering::Relaxed), 8);
+    }
 }
