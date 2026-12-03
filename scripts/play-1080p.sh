@@ -57,6 +57,14 @@
 #   VICTORY_AMBIENT_SPECULAR_ALPHA=1  the stand-in for the alpha layer too (glass, lenses):
 #                                     in Lucia's interview a glass object behind her glowed
 #                                     white in a dark room, gone with it (run 610, by turns)
+#   VICTORY_KILL_CONTINUE=1           a pixel program's kill is a discard and every lane goes on
+#                                     down the other side (lobomfz/VIctory-xmem 3a05601): what a
+#                                     quad reads from a killed lane is then a value it computed.
+#                                     1,149 programs change, 33 of them in our runs (masks,
+#                                     water, resolves, hair), 195 refused as before; picture and
+#                                     card time the same on seven replayed frames, the frame
+#                                     the same in the boat save (runs 671-672, issue #67).
+#                                     VICTORY_KILL_CONTINUE=0 as a KEY=VALUE: as before
 #   VICTORY_TEXTURE_ROOM_PERCENT=97   new textures picked by index made up to 97 % of the card's
 #                                     budget, not 90: the boat save's pool scene stood at 13.8-
 #                                     13.9 GB of 15.35, just past the line, and every new texture
@@ -144,5 +152,5 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
-    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 \
+    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 \
     "${fsr[@]}" "${settings[@]}"

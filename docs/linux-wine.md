@@ -2905,6 +2905,94 @@ was already full: 0 shaders to translate, 195 refused as before. Run 638 (30 fps
 scrub off): the forearm, the door trim and the tailgate are clean. Not checked: the night car
 door of run 622 (its frame is not at the same number at 30 fps).
 
+### A pixel program's kill as a discard, every lane going on: `VICTORY_KILL_CONTINUE=1` in play-1080p.sh (issue #67, runs 669-672, 2026-12-03)
+
+lobomfz/VIctory-xmem 3a05601 (kyle41313; also zocram4cc/victory-linux-perf 3ad0df79): a lane
+branch whose one side ends a pixel program with no export (the console's kill) becomes a discard
+of the lanes that take it, and every lane goes on down the other side as a helper, so that what
+its quad reads from it after the kill is a value it computed. On their RX 9070 XT (RADV) the
+blinking grey lines and dot grids on frosted glass in the house went. Ported by hand:
+`VICTORY_KILL_CONTINUE=1`, off in the runtime unless set, on in `scripts/play-1080p.sh`
+(`VICTORY_KILL_CONTINUE=0` as a `KEY=VALUE`: as before). In the shader cache's key only when
+on, so unset and `=0` are one set of translations; `TRANSLATOR_VERSION` 0x4c00_0008. **No
+glass we can reach shows a gain: merged as a change that acts, costs nothing and leaves the
+picture as it was** (the four conditions below).
+
+What differs from theirs, because this tree differs:
+
+- Our glass already keeps its killed lanes where the program widens the live mask with `s_wqm`
+  (anoyarou d8d7473, "Killed lanes go on with their quad" above): that branch is never taken,
+  the final export discards. 9,092 such branches are left as they are. The lantern glass lobomfz
+  measured (`PS_Textured_Eight` b37565055f2f7d3b) is one of them: the switch does not touch it.
+- A branch the whole wave takes on a scalar keeps leaving (no quad is left to read from).
+- A kill block must discard every lane that arrives: its final null export's guard is false, or it
+  has none. 143 ends by a null export whose lanes are still in EXEC keep their pixels on the
+  console; their rule would discard them.
+- The branch stays, with a constant condition, in place of dropping the edge from the joins: no
+  new way to refuse a program.
+
+Counted over `shaders.rpf` (`victory shaders`, `VICTORY_PORT_CBV=1`, a fresh cache, the tests'
+own prefix): 25,694 translated and 195 refused on linux-wine, the same with the switch unset
+(0 of 25,694 came out different) and with `=1`, where **1,149 programs change**:
+`PS_CascadeShadows_fade` 365, `PS_AlphaTransmission` 167, `PS_TrailmapDeformData` 95,
+`PS_PedAlphaTransmission` and its decals 122, `PS_MirrorReflectionTextured_Eight` 60,
+`PS_Textured_Eight` 53 (of 346), entity masks 121, alpha prepasses 33, 22 breakable-glass
+programs, depth and deferred resolves, water. The 13 programs translated without the quad
+helpers (9 mirror, 2 `PS_Textured_Eight`, the 2 red-dot sights) are all among them.
+
+What our runs load: the 765 run logs kept (the prison, the boat mission, free roam in town,
+the runs of 2026-12-03) name 35 of the 1,149 between them, 32 or 33 in a long run: entity
+masks, water, depth and deferred resolves, shadow masks, the hair buffer. Of the
+`PS_Textured_Eight`, mirror, `PS_AlphaTransmission` and breakable-glass variants they name,
+none is a changed one. The glass this switch would change is not in reach of our saves.
+
+Picture and cost, on seven recorded frames replayed with the shaders translated without and with
+the switch (`replay --retranslate`, then `--shaders`; pool by day twice, the town's shop front,
+a car's interior by day, a street and two car interiors at night): 6 to 14 of a frame's 1,500 to
+1,600 programs change. Pixels that differ by more than 8 between the two sets: 0 in three frames
+(greatest difference 1), and in the other four no more than between two replays of the same set
+(pool 1 to 19 against 0 to 18; town 48 to 96 against 50 to 64; a dark car interior 9,699 to
+14,027 against 7,039 to 15,642: that frame's own noise). One thing follows the switch: in one
+pool frame 12 pixels at the edge of a woman's hair (`PS_HairStrandVBuffer` is a changed
+program) take another value in 2 replays of 3 with it, in none of 3 without; not seen at
+the picture's size. The frame's time on the card, the sets
+by turns, nine loops: +0.08, -0.01 and +0.01 ms on three frames (the same set against itself:
++0.01, -0.05, -0.05); on the pool and town frames the second set reads +0.7 to +1.1 ms slower
+even when it is the same set, and the switch adds nothing to that. Pictures in
+`~/Games/victory-logs/i67-kill-pictures/`.
+
+Unit tests (`emit::tests::a_killed_pixel_stays_in_its_quad`, theirs in our programs' form, and
+`a_lane_killed_before_a_derivative_is_read_by_its_quad`, one lane of a quad killed before its
+neighbour's difference across x) pass on the card under Wine, and check that the switch changes
+the translation where the kill is the lane's own branch and not where the quad helpers hold.
+With the switch off the same texels come out right as well, even with 48 instructions between
+the kill and the read: these small programs do not show the defect on RADV, as their author
+found on his. The crate's suite under Wine: 318 pass, 1 fails
+(`stub_pipeline_is_created`, which fails on `linux-wine` too); clippy as the CI runs it, with
+and without all features: clean.
+
+In the game, by turns (runs 669-672, both sets warmed first: 25,790 translated and 195 refused
+each): the boat save 27.2 ms a frame with it (run 671) and 27.0 without (run 672), the card 95
+and 94 % busy, the interview's pictures the same to the eye; town 24.5 ms with it (run 670),
+where that morning's runs without it read 24.8 to 26.7 (runs 665-666, the late-fence
+build). Run 669, town without it, does not count: the walk of `town-keys.txt` took the character into the tattoo parlour and the
+police arrested him (the walk starts at the shops' doors and drifts from run to run; it was
+the run without the switch). No hang or reset of the card.
+
+The four conditions for a change that is neutral on the frame:
+
+1. It acts: 18 or 19 of a run's 665 pixel programs are changed ones, and the boat run with it
+   made 37 new host pipelines where the run without made 1.
+2. Nothing costs: the card's time on replayed frames, the frame in the two saves.
+3. Picture as it was; the code keeps every branch and every join, and refuses nothing new.
+4. `VICTORY_KILL_CONTINUE=0` on the command line undoes it, on translations already cached.
+
+Not checked: the house's frosted glass, a mirror, the red-dot sight, where the glass programs
+it changes would be drawn; glass at night in town (the shared save starts by day) and the
+prison's windows (no log from either names a changed glass program); town without it on the
+same walk (run 669 lost, not run again); `VICTORY_QUAD_GUARD` and `VICTORY_DPP_INACTIVE` are
+not in this tree, so it was not tried against them.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

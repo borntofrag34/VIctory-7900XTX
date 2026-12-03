@@ -2933,6 +2933,83 @@ impl<'a> Lower<'a> {
         })
     }
 
+    /// Whether the branch from `b` to `to` kills the lanes that take it
+    /// ([`super::kill_continue`]): a pixel program's block that only ends the program, no
+    /// export behind the lanes that get there, and every one of them discarded there. The
+    /// console's kill block sets EXEC back and signals the end with a null export
+    /// (`s_and_b64 exec`, `s_mov_b64 exec`, `exp null ... done`, `s_endpgm`): scalar and
+    /// program-control instructions and null exports are allowed, nothing that stores, sends
+    /// a message or exports data. A null export that ends the program for lanes still in EXEC
+    /// is no kill (a program that writes depth alone leaves that way, its pixels kept): the
+    /// final export's guard must be false in every lane that arrives.
+    fn kill_end(&self, b: usize, to: usize) -> bool {
+        let st = self.x.st;
+        let quiet = |(i, inst): (usize, &Inst)| match self.exports.get(&(to, i)) {
+            Some(e) => {
+                e.target == Target::Null && (!e.done || st.guards[to][i] == Some(Bool::FALSE))
+            }
+            None => {
+                let n = inst.name();
+                matches!(inst.fields, Fields::Sop { .. } | Fields::Sopp { .. })
+                    && !n.contains("sendmsg")
+                    && !n.contains("store")
+                    && !n.contains("atomic")
+            }
+        };
+        self.s.pixel
+            && matches!(st.exits[to], LaneExit::End)
+            && !self.exported_out(b)
+            && self.x.p.blocks[to].insts.iter().enumerate().all(quiet)
+    }
+
+    /// The side of the lane branch that closes `b` whose lanes are killed and go on down the
+    /// other side instead ([`super::kill_continue`]): `Some(true)` for `taken`. Not a branch
+    /// the whole wave takes together (on a scalar, or `wide`): a wave that leaves has no quad
+    /// left to read from, and leaving is what it costs least. Not one that is the same in
+    /// every lane once "some lane of the quad is set" is true (`Atom::Quad`, which
+    /// [`Self::atom`] takes so): no lane goes to that kill block as it is, the final export
+    /// discards the killed ones. Not into a loop's header (the killed lanes would count its
+    /// iterations).
+    fn kill_side(&self, b: usize, when: Bool, taken: usize, not_taken: usize) -> Option<bool> {
+        let st = self.x.st;
+        if !super::kill_continue()
+            || !self.s.pixel
+            || st.wide.contains(&b)
+            || st.bools.support(when).iter().all(|a| matches!(a, Atom::Uniform(_)))
+            || self.fixed_with_quads(when, &mut HashMap::new()).is_some()
+        {
+            return None;
+        }
+        let goes_on = |live: usize| !self.counters.contains_key(&live);
+        if self.kill_end(b, taken) && goes_on(not_taken) {
+            Some(true)
+        } else if self.kill_end(b, not_taken) && goes_on(taken) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// `b` with "some lane of the quad is set" taken as true, when that makes it one value
+    /// for every lane.
+    fn fixed_with_quads(&self, b: Bool, seen: &mut HashMap<Bool, Option<bool>>) -> Option<bool> {
+        let Some((atom, lo, hi)) = self.x.st.bools.node(b) else {
+            return Some(b == Bool::TRUE);
+        };
+        if let Some(&known) = seen.get(&b) {
+            return known;
+        }
+        let fixed = match atom {
+            Atom::Quad(_) => self.fixed_with_quads(hi, seen),
+            _ => match (self.fixed_with_quads(lo, seen), self.fixed_with_quads(hi, seen)) {
+                (Some(l), Some(h)) if l == h => Some(l),
+                _ => None,
+            },
+        };
+        seen.insert(b, fixed);
+        fixed
+    }
+
     fn exported_out(&self, b: usize) -> bool {
         self.exported[b] || self.has_done_export(b)
     }
@@ -13543,6 +13620,27 @@ impl<'a> Lower<'a> {
                 // A back edge is taken only below the iteration limit.
                 let back =
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
+                // [`super::kill_continue`]: one side kills the lanes that take it. They are
+                // discarded here (the host demotes them: their outputs and stores are dropped)
+                // and go on down the other side with the rest, as the helpers the console
+                // keeps them as while their wave lives: what a quad reads from them after the
+                // kill is then a value they computed. The branch stays, never taken to the
+                // kill side, so the joins there keep their edges.
+                let cond = match self.kill_side(b, when, taken, not_taken) {
+                    Some(on_taken) => {
+                        let c = self.cur;
+                        let killed = if on_taken {
+                            cond
+                        } else {
+                            let t = self.s.m.bool(true);
+                            self.s.m.bin(c, Bin::Xor, cond, t)
+                        };
+                        self.s
+                            .op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[killed]);
+                        self.s.m.bool(!on_taken)
+                    }
+                    None => cond,
+                };
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
                 let cond = if back(self, taken) {

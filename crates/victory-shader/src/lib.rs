@@ -34,9 +34,11 @@ pub mod structure;
 /// leotux (v_nop and friends no longer take a literal, v_cmpx writes EXEC,
 /// _g16 gradients packed, export target 16, annotateHandle not reused across
 /// blocks); 0x4c00_0007: a pixel program's killed lanes go on with their
-/// live quad (anoyarou d8d7473), 4,857 programs; upstream's own numbers
-/// stay below.)
-pub const TRANSLATOR_VERSION: u32 = 0x4c00_0007;
+/// live quad (anoyarou d8d7473), 4,857 programs; 0x4c00_0008:
+/// `VICTORY_KILL_CONTINUE` (lobomfz/VIctory-xmem 3a05601), in the shader
+/// cache's key when on: 1,149 programs with it set, none without; upstream's own
+/// numbers stay below.)
+pub const TRANSLATOR_VERSION: u32 = 0x4c00_0008;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};

@@ -138,6 +138,11 @@ fn build() -> [u8; 32] {
         if victory_shader::emit::legacy_fused() {
             bytes.extend_from_slice(b"VICTORY_LEGACY_FUSED=1\0");
         }
+        // The same for a pixel program's kill as a discard (`VICTORY_KILL_CONTINUE=1`): unset
+        // and `=0` are one set of translations.
+        if victory_shader::emit::kill_continue() {
+            bytes.extend_from_slice(b"VICTORY_KILL_CONTINUE=1\0");
+        }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&victory_shader::emit::shader_opt().to_le_bytes());
         // Renderer port 5 (`VICTORY_PORT_CBV=1`): constant buffers read as raw

@@ -157,6 +157,34 @@ pub fn helper_own() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_HELPER_OWN").is_none_or(|v| v != "0"))
 }
 
+/// Whether a pixel lane the console kills keeps running (`VICTORY_KILL_CONTINUE=1`; off unless
+/// set). A lane branch whose one side ends the program with no export (a kill: the console
+/// clears the lane's bit of the live mask and the wave jumps to `s_endpgm` once no lane is
+/// left) becomes a discard of the lanes that take it, and every lane goes on down the other
+/// side. On the console a killed lane stays in EXEC while its wave lives and the program is in
+/// whole-quad mode, so what the quad reads from it after the kill (`ds_swizzle`, derivatives)
+/// is a value it computed; leaving at the kill (a discard, then a return) left those reads to
+/// whatever the lane's registers held. dxil-spirv lowers the discard to a demote: the lane
+/// runs on as a helper, its outputs and stores dropped. Where the program widens the live mask
+/// with `s_wqm` the lanes stayed already (`structure`'s quad helpers); this is for the kills
+/// that had no such form, and for the programs translated without the helpers
+/// (`structure::without_quad_helpers`). From lobomfz/VIctory-xmem 3a05601 (kyle41313). Part of
+/// the translation: the shader cache keys on it.
+pub fn kill_continue() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_KILL_CONTINUE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_KILL_CONTINUE").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// A test's choice for [`kill_continue`], for its thread only.
+    pub(crate) static TEST_KILL_CONTINUE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// Legacy multiply-adds are fused, as RDNA 2 runs them (`VICTORY_LEGACY_FUSED=0`:
 /// a legacy multiply and an add).
 pub fn legacy_fused() -> bool {
@@ -1966,6 +1994,280 @@ mod tests {
                 })
                 .collect();
             assert!(bad.is_empty(), "{label}: {} of {} texels: {:?}", bad.len(), lit.len(), bad[0]);
+        }
+    }
+
+    /// The words of a pixel program that kills the pixels where `kill` (the two words of a
+    /// `v_cmpx` on v2, v3: position x, y) holds, as the glass programs do (`s_andn2` of the
+    /// live mask, `s_cbranch_scc0` to a null export, EXEC then the entry's whole quads), then
+    /// reads a value made after the kill, 2x, across its quad as
+    /// `quad_neighbours_at_a_triangles_edge_are_read` reads the position. `work`: how many
+    /// times that value is then rounded (to itself: 2x is whole at a pixel's centre), so that
+    /// the host's compiler does not compute it for the lanes that left as well, as it does
+    /// for a sum alone.
+    #[cfg(windows)]
+    fn kill_then_quad_reads(kill: &[u32], wqm_again: bool, work: u32) -> Vec<u32> {
+        let swizzle = |dst: u32, src: u32, pattern: u32| {
+            [
+                0xD800_0000 | 0x35 << 18 | 0x8000 | pattern,
+                dst << 24 | src,
+            ]
+        };
+        let mut words = vec![
+            // (wave32: the glass programs' wave64 sequence in its 32-bit forms)
+            0xBE92_037E, // s_mov_b32 s18, exec_lo (the live mask)
+            0xBEFE_097E, // s_wqm_b32 exec_lo, exec_lo (whole-quad mode, as the console's programs)
+            0xBE96_037E, // s_mov_b32 s22, exec_lo
+        ];
+        words.extend(kill);
+        let after = if wqm_again {
+            [
+                0xBE94_0912, // s_wqm_b32 s20, s18
+                0x877E_1416, // s_and_b32 exec_lo, s22, s20
+            ]
+        } else {
+            [
+                0xBE94_0316, // s_mov_b32 s20, s22
+                0xBEFE_0316, // s_mov_b32 exec_lo, s22 (the entry's whole quads still)
+            ]
+        };
+        // The kill block's distance in words from the branch: these two, `m0` and the sum,
+        // the roundings, three swizzles, three differences, EXEC, the export, the end.
+        let to_kill = 2 + 2 + 2 * work + 3 * 2 + 3 + 1 + 2 + 1;
+        words.extend([
+            0x8A12_7E12, // s_andn2_b32 s18, s18, exec_lo
+            0xBF84_0000 | to_kill, // s_cbranch_scc0 kill (no lane left)
+        ]);
+        words.extend(after);
+        words.extend([
+            0xBEFC_0380, // s_mov_b32 m0, 0
+            // A value made after the kill: a lane that left never had it.
+            0x060E_0502, // v_add_f32 v7, v2, v2
+        ]);
+        for _ in 0..work {
+            words.extend([
+                0x060E_0EF0, // v_add_f32 v7, 0.5, v7
+                0x7E0E_4907, // v_floor_f32 v7, v7
+            ]);
+        }
+        words.extend(swizzle(4, 7, 0xB1)); // lanes 1 0 3 2
+        words.extend(swizzle(5, 3, 0x4E)); // lanes 2 3 0 1
+        words.extend(swizzle(6, 2, 0xA0)); // lanes 0 0 2 2
+        words.extend([
+            0x0808_0F04, // v_sub_f32 v4, v4, v7
+            0x080A_0705, // v_sub_f32 v5, v5, v3
+            0x080C_0506, // v_sub_f32 v6, v6, v2
+            0x877E_127E, // s_and_b32 exec_lo, exec_lo, s18 (the live lanes alone export)
+            0xF800_180F,
+            0x0302_0504, // exp mrt0 v4, v5, v2, v3 done vm
+            0xBF81_0000, // s_endpgm
+            // kill:
+            0x877E_127E, // s_and_b32 exec_lo, exec_lo, s18
+            0xBEFE_0312, // s_mov_b32 exec_lo, s18
+            0xF800_1890,
+            0x0000_0000, // exp null off, off, off, off done vm
+            0xBF81_0000, // s_endpgm
+        ]);
+        words
+    }
+
+    /// [`kill_then_quad_reads`]' program translated with `VICTORY_KILL_CONTINUE` as `on`.
+    /// `helpers`: `structure`'s quad helpers, off for the form the title's glass programs are
+    /// translated in (`structure::without_quad_helpers`).
+    #[cfg(windows)]
+    fn emit_killed(words: &[u32], on: bool, helpers: bool) -> HostShader {
+        let mut native = emit_native(words, 1 << 1 | 1 << 8 | 1 << 9);
+        native.vgprs = 8;
+        let out = SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        let position = SigElement {
+            name: "SV_Position".into(),
+            index: 0,
+            kind: 3,
+            comp: 9,
+            interp: 4,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 3,
+            half: false,
+        };
+        let isg1 = container::signature(&[position], true);
+        let osg1 = container::signature(&[out], false);
+        let bytes = crate::dxbc::build(&[(FourCC::ISG1, &isg1), (FourCC::OSG1, &osg1)]);
+        let c = Container::parse(&bytes).unwrap();
+        let p = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+        let st = if helpers {
+            structure::structure(&p)
+        } else {
+            structure::without_quad_helpers(|| structure::structure(&p))
+        }
+        .unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        TEST_KILL_CONTINUE.set(Some(on));
+        let ps = emit(&c, &native, &p, &st, &io, &res);
+        TEST_KILL_CONTINUE.set(None);
+        let ps = ps.unwrap();
+        if let Some(path) = super::validator::Validator::default_path() {
+            let mut v = super::validator::Validator::load(Some(&path)).unwrap();
+            v.validate(&mut ps.dxil.clone()).unwrap();
+        }
+        ps
+    }
+
+    /// [`emit_killed`]'s program drawn over a 16x16 target: per device, the texels (x
+    /// difference across the quad of the value made after the kill, y difference of the
+    /// position, position x, y; zeros where nothing was written).
+    #[cfg(windows)]
+    fn draw_killed(words: &[u32], on: bool, helpers: bool) -> Vec<(&'static str, Vec<[f32; 4]>)> {
+        use super::host::{Draw, Host, Root};
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_SHADER_VISIBILITY_MESH, D3D12_SHADER_VISIBILITY_PIXEL,
+        };
+        let ps = emit_killed(words, on, helpers);
+        let ms = triangle_mesh_to(TRIANGLE, 4.0).unwrap();
+        let mut drawn = Vec::new();
+        for (label, warp) in [("hardware", false), ("warp", true)] {
+            let Ok(host) = Host::new(warp) else {
+                continue;
+            };
+            let Ok(root) = host.root_signature_for(&[
+                (&ms, D3D12_SHADER_VISIBILITY_MESH),
+                (&ps, D3D12_SHADER_VISIBILITY_PIXEL),
+            ]) else {
+                continue;
+            };
+            let Ok(pso) = host.mesh_pipeline_with(&root, &ms.dxil, &ps.dxil) else {
+                eprintln!("no mesh pipeline on {label}; skipped");
+                continue;
+            };
+            let texels = host
+                .draw(
+                    &root,
+                    &pso,
+                    &Draw {
+                        roots: vec![(0, Root::Constants(vec![0])), (1, Root::Constants(vec![0]))],
+                        textures: &[],
+                        samplers: &[],
+                        vertices: &[],
+                        stride: 0,
+                        size: (16, 16),
+                        mesh_groups: 1,
+                    },
+                )
+                .unwrap_or_else(|e| panic!("{label}: draw: {e}"));
+            drawn.push((label, texels));
+        }
+        drawn
+    }
+
+    /// The texels of [`draw_killed`] that are written (`lit`) and, of those, the ones whose
+    /// differences across the quad are not the right ones (2 and 1 in a pixel at an even x
+    /// and y, -2 and -1 at odd ones).
+    #[cfg(windows)]
+    fn lit_and_wrong(texels: &[[f32; 4]]) -> (Vec<usize>, Vec<(usize, [f32; 4])>) {
+        let lit: Vec<usize> = (0..texels.len()).filter(|&n| texels[n][2] != 0.0).collect();
+        let wrong = lit
+            .iter()
+            .filter(|&&n| {
+                let x = if n % 2 == 0 { 2.0 } else { -2.0 };
+                let y = if n / 16 % 2 == 0 { 1.0 } else { -1.0 };
+                (texels[n][0], texels[n][1]) != (x, y)
+            })
+            .map(|&n| (n, texels[n]))
+            .collect();
+        (lit, wrong)
+    }
+
+    /// A pixel the console kills stays in its quad as a helper (`VICTORY_KILL_CONTINUE=1`;
+    /// the test of lobomfz/VIctory-xmem 3a05601, in the form our glass programs take: without
+    /// `structure`'s quad helpers, where the kill is the lane's own branch). Pixels at x < 1
+    /// are killed; their right-hand neighbours read their 2x through the quad swizzle, which
+    /// is there only if the killed lanes ran on. (With the switch off they return and the
+    /// reads take what the lanes' registers hold; in a program this small that can be the
+    /// right value, so the count with it off is printed, not asserted.)
+    #[test]
+    #[cfg(windows)]
+    fn a_killed_pixel_stays_in_its_quad() {
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let kill = [0x7C28_04F2]; // v_cmpx_gt_f32 exec_lo, 1.0, v2 (x < 1: killed)
+        for wqm_again in [true, false] {
+            let words = kill_then_quad_reads(&kill, wqm_again, 0);
+            assert_ne!(emit_killed(&words, true, false).dxil, emit_killed(&words, false, false).dxil, "the switch changed nothing");
+            for (label, texels) in draw_killed(&words, true, false) {
+                let (lit, wrong) = lit_and_wrong(&texels);
+                // Column 0 killed: nothing written there; every other texel lit.
+                assert!(lit.iter().all(|n| n % 16 != 0), "{label}: a killed texel was written");
+                assert_eq!(lit.len(), 16 * 15, "{label}, s_wqm {wqm_again}: texels lit");
+                assert!(wrong.is_empty(), "{label}, s_wqm {wqm_again}: {} of {} texels: {:?}", wrong.len(), lit.len(), wrong[0]);
+            }
+            for (label, texels) in draw_killed(&words, false, false) {
+                let (lit, wrong) = lit_and_wrong(&texels);
+                assert_eq!(lit.len(), 16 * 15, "{label}, s_wqm {wqm_again}, switch off: texels lit");
+                eprintln!("{label}, s_wqm {wqm_again}, switch off: {} of {} texels wrong", wrong.len(), lit.len());
+            }
+        }
+    }
+
+    /// One lane of a quad killed before a derivative: the pixel at (0, 0) alone (x + y < 2),
+    /// so its quad keeps three live lanes, and the one to its right takes its difference across
+    /// x from the killed lane's 2x, made after the kill. With `VICTORY_KILL_CONTINUE=1` the
+    /// three get the differences every other pixel gets and the killed pixel is not written,
+    /// whether the kill is the lane's own branch because the program is translated without
+    /// `structure`'s quad helpers or because it does not widen its live mask again. No other
+    /// quad is touched by the switch. Where the helpers already keep the lane (`s_wqm` of the
+    /// live mask) the switch changes nothing: the same texels either way.
+    #[test]
+    #[cfg(windows)]
+    fn a_lane_killed_before_a_derivative_is_read_by_its_quad() {
+        let _one = super::valu_tests::ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let kill = [
+            0x0608_0702, // v_add_f32 v4, v2, v3
+            0x7C28_08F4, // v_cmpx_gt_f32 exec_lo, 2.0, v4 (x + y < 2: the pixel at the origin)
+        ];
+        for (wqm_again, helpers, work) in [(true, false, 0), (false, false, 0), (false, true, 0), (true, false, 24), (false, true, 24)] {
+            let words = kill_then_quad_reads(&kill, wqm_again, work);
+            let form = format!("s_wqm {wqm_again}, quad helpers {helpers}, {work} roundings");
+            assert_ne!(emit_killed(&words, true, helpers).dxil, emit_killed(&words, false, helpers).dxil, "{form}: the switch changed nothing");
+            for (label, texels) in draw_killed(&words, true, helpers) {
+                let (lit, wrong) = lit_and_wrong(&texels);
+                assert!(!lit.contains(&0), "{label}, {form}: the killed texel was written");
+                assert_eq!(lit.len(), 16 * 16 - 1, "{label}, {form}: texels lit");
+                assert!(wrong.is_empty(), "{label}, {form}: {} of {} texels: {:?}", wrong.len(), lit.len(), wrong[0]);
+            }
+            for (label, texels) in draw_killed(&words, false, helpers) {
+                let (lit, wrong) = lit_and_wrong(&texels);
+                assert_eq!(lit.len(), 16 * 16 - 1, "{label}, {form}, switch off: texels lit");
+                // (only the killed lane's own quad can read it)
+                assert!(wrong.iter().all(|(n, _)| [1, 16, 17].contains(n)), "{label}, {form}: a quad without a killed lane changed: {wrong:?}");
+                eprintln!("{label}, {form}, switch off: {} of the quad's 3 live texels wrong", wrong.len());
+            }
+        }
+        // With the quad helpers the killed lane of a live quad stays without the switch.
+        let words = kill_then_quad_reads(&kill, true, 0);
+        assert_eq!(emit_killed(&words, true, true).dxil, emit_killed(&words, false, true).dxil);
+        let off = draw_killed(&words, false, true);
+        let on = draw_killed(&words, true, true);
+        for ((label, off), (_, on)) in off.iter().zip(&on) {
+            assert_eq!(off, on, "{label}: the switch changed a program that keeps its quads");
+            let (lit, wrong) = lit_and_wrong(on);
+            assert_eq!(lit.len(), 16 * 16 - 1, "{label}, quad helpers: texels lit");
+            assert!(wrong.is_empty(), "{label}, quad helpers: {} texels: {:?}", wrong.len(), wrong[0]);
         }
     }
 
