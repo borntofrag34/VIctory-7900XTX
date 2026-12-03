@@ -16,6 +16,11 @@ use crate::object::{
     guid,
 };
 
+#[cfg(windows)]
+mod alias_share;
+#[cfg(windows)]
+pub(crate) use alias_share::{castable_to, desc_text, is_castable, on as alias_share, whole_view as shared_whole_view};
+
 /// The interfaces every device child also answers for.
 pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
     guid(
@@ -1815,6 +1820,18 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         if !make || r.host.refused.load(Relaxed) {
             return None;
         }
+        // A texture placed over a texture shaders write takes that texture's
+        // host copy (`VICTORY_ALIAS_SHARE=1`, [`alias_share`]). Before
+        // everything below on purpose: the view never gets a copy of its
+        // own, so it is never made level by level.
+        if let Some(shared) = alias_share::shared_source(this) {
+            alias_share::said_shared(this);
+            *made = Some(shared);
+            r.host.has_made.store(true, std::sync::atomic::Ordering::Release);
+            crate::descriptor::texture_made(this as usize);
+            r.host.used.store(crate::host::moment(), Relaxed);
+            return made.clone();
+        }
         let clear = r
             .host
             .clear
@@ -1897,7 +1914,12 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                 "depth texture with unordered access"
             );
         }
-        let state = crate::host::legal_state(&texture, crate::host::texture_state(r.host.state));
+        // A castable texture is made in the common layout, which with legacy
+        // barriers is the common state ([`alias_share`]).
+        let state = alias_share::made_state(
+            &texture,
+            crate::host::legal_state(&texture, crate::host::texture_state(r.host.state)),
+        );
         let mut host = match tiled {
             Some(tiled) => HostTexture::new_tiled(texture, state, tiled),
             None => HostTexture::new(texture, state),
@@ -2898,20 +2920,48 @@ fn host_texture_as(
             )
         }
     } else {
-        // SAFETY: the description has the host layout (checked size, same
-        // fields); the out pointer is ours.
-        unsafe {
-            host.device.CreateCommittedResource(
-                &heap,
-                crate::host::not_resident(),
-                (&raw const d).cast(),
-                D3D12_RESOURCE_STATES(
-                    crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32,
-                ),
-                // The same layout: format, then color or depth and stencil.
-                clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
-                &mut texture,
-            )
+        // A texture shaders write that a placed texture in another format
+        // may share ([`alias_share`]). Refused for any reason but memory,
+        // it is made as before (the view is then copied into, as before).
+        let castable = alias_share::formats(&d).map(|castable| {
+            // SAFETY: as below; `clear_value` has the layout of
+            // `D3D12_CLEAR_VALUE`.
+            unsafe {
+                alias_share::committed_castable(
+                    &host.device,
+                    &heap,
+                    crate::host::not_resident(),
+                    &d,
+                    clear_value.as_ref(),
+                    &castable,
+                    &mut texture,
+                )
+            }
+        });
+        match castable {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY => Err(e),
+            refused => {
+                if let Some(Err(e)) = refused {
+                    tracing::warn!(error = %e, desc = ?d, "no castable host texture: made as before (VICTORY_ALIAS_SHARE)");
+                    texture = None;
+                }
+                // SAFETY: the description has the host layout (checked size, same
+                // fields); the out pointer is ours.
+                unsafe {
+                    host.device.CreateCommittedResource(
+                        &heap,
+                        crate::host::not_resident(),
+                        (&raw const d).cast(),
+                        D3D12_RESOURCE_STATES(
+                            crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32,
+                        ),
+                        // The same layout: format, then color or depth and stencil.
+                        clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                        &mut texture,
+                    )
+                }
+            }
         }
     };
     if let Err(e) = &made {

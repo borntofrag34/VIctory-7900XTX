@@ -5590,6 +5590,12 @@ fn fits(texture: &ID3D12Resource, mut format: Option<&mut DXGI_FORMAT>, unordere
     if view == 0 {
         return !typeless;
     }
+    // A host texture made castable to the view's format: the view keeps the
+    // format the title gave it (`VICTORY_ALIAS_SHARE=1`,
+    // `crate::resource::alias_share`; never true with it off).
+    if view != own && crate::resource::castable_to(own, view, unordered) && crate::resource::is_castable(texture) {
+        return true;
+    }
     // A view of a target whose format the host refuses, in the title's
     // format: in the stand-in the host copy has.
     if view != own && crate::resource::target_format(view) == own {
@@ -5829,6 +5835,12 @@ fn make_twinned(
                     }
                 }
                 let mut desc = desc.as_ref().map(srv_desc);
+                // The title's view without a description, of a texture whose
+                // host copy is another's castable one (`VICTORY_ALIAS_SHARE`):
+                // the whole texture in this texture's format, not the copy's.
+                if desc.is_none() {
+                    desc = crate::resource::shared_whole_view(resource, texture);
+                }
                 if !fits(texture, desc.as_mut().map(|d| &mut d.Format), false) {
                     return None;
                 }

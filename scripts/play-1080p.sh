@@ -65,6 +65,13 @@
 #                                     card time the same on seven replayed frames, the frame
 #                                     the same in the boat save (runs 671-672, issue #67).
 #                                     VICTORY_KILL_CONTINUE=0 as a KEY=VALUE: as before
+#   VICTORY_ALIAS_SHARE=1             the R9G9B9E5 textures the title places over the R32 HDR
+#                                     light textures shaders write share their host copy (made
+#                                     castable) instead of a copy through a buffer at each use:
+#                                     59 pairs, none copied; town -2.3 ± 0.3 ms a frame fitted on
+#                                     draws over eight runs, picture the same in town and in the
+#                                     boat save (runs 673-681, issue #96; Darner ee4bfd2b).
+#                                     VICTORY_ALIAS_SHARE=0 as a KEY=VALUE: as before
 #   VICTORY_TEXTURE_ROOM_PERCENT=97   new textures picked by index made up to 97 % of the card's
 #                                     budget, not 90: the boat save's pool scene stood at 13.8-
 #                                     13.9 GB of 15.35, just past the line, and every new texture
@@ -152,5 +159,5 @@ exec "$here/play.sh" --start "${options[@]}" "$exe" \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
     VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
-    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 \
+    VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 \
     "${fsr[@]}" "${settings[@]}"

@@ -2993,6 +2993,43 @@ prison's windows (no log from either names a changed glass program); town withou
 same walk (run 669 lost, not run again); `VICTORY_QUAD_GUARD` and `VICTORY_DPP_INACTIVE` are
 not in this tree, so it was not tried against them.
 
+### HDR light textures share one host copy: `VICTORY_ALIAS_SHARE=1` in play-1080p.sh (issue #96, runs 673-681, 2026-12-03)
+
+The title packs HDR light as R9G9B9E5_SHAREDEXP into R32_UINT textures with compute shaders
+(which cannot store R9G9B9E5) and samples the same memory through an R9G9B9E5 texture placed
+over it. We gave the placed texture a host copy of its own, filled by `texture::alias` through a
+buffer each time a list read it after a write: 59 such pairs in town and in the boat save
+(runs 670-671), from 60x34 to 2048x2048, eleven of 1920x1080, all R32_UINT under R9G9B9E5.
+
+With `VICTORY_ALIAS_SHARE=1` (Darner ee4bfd2b, `DARNER_ALIAS_SHARE`; ported by hand in
+`crates/victory-gpu/src/resource/alias_share.rs`) a host texture shaders write in a 32-bit
+format is made with `CreateCommittedResource3`, in the common layout, castable to R32_UINT,
+R32_SINT, R32_FLOAT and R9G9B9E5; the placed texture takes that same host copy, and its views keep
+the title's format. The lists already keep their states by host copy, so a barrier for either
+title texture moves the one texture. Nothing is copied. Off in the runtime unless set; on in
+`scripts/play-1080p.sh` (`VICTORY_ALIAS_SHARE=0` as a `KEY=VALUE`: as before). The card must
+report relaxed format casting (D3D12 OPTIONS12): vkd3d-proton does on the RX 7900 GRE, and
+Darner's `examples/cast_probe.rs` (now `crates/victory-gpu/examples/cast_probe.rs`) makes the
+texture all six ways there and reads words written as R32_UINT back through R9G9B9E5 exact in
+256 of 256 texels, filtered within 1 % in 240 of 240.
+
+- **It acts.** With it: 57 host textures made castable, every pair shares, no alias copy, no
+  castable creation refused, no pair left apart (runs 674, 675, 677, 680). Without: 59 pairs
+  copied (673, 676, 678, 679).
+- **Town, Gapfels' save, standing still (`town-keys-still.txt`), eight runs in two batches of
+  opposite order (off on on off, on off off on).** The idle camera picks its shots at random,
+  and the title's draws a frame went from 2,700 to 8,700 between shots, so the frame lines of
+  all eight runs are fitted together on draws with the switch as a term: **-2.33 ± 0.25 ms a
+  frame** from second 130 (-2.46 ± 0.20 from 100, -2.94 ± 0.17 from 60; residual sd 1.4 ms;
+  the second batch alone -2.55 ± 0.22). By thousands of draws, the median frame with it is
+  lower in every bin (-1.0 to -4.2 ms; 7k draws: 28.4 against 25.6). Card 95-98 % busy either way.
+- **The picture.** The second batch's frame 2048 is one shot in its four runs: the same with
+  and without (sky, light, shadows, skin). A replayed frame (`victory replay`, `rec/town`) does
+  not go through the alias copy, so it cannot tell. Boat save with it (run 681, every frame from
+  100 to 175 s kept): the interview, the chapter card, the iguana, the pool and the boat on the
+  water as before; every pair shared, no copy, no fault. No hang or reset of the card in the nine
+  runs.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
