@@ -3733,7 +3733,7 @@ fn guard(start: usize, end: usize) -> Option<Vec<usize>> {
     // takes the block out of the set, and it is looked at as any other.
     let unsure: Vec<usize> = {
         let of = |g: &Guards| -> Option<Vec<usize>> {
-            if g.clean.range(first..last).count() == last - first && !BESIDE.any(first, last) {
+            if (first >= last || g.clean.0.all(first, last)) && !BESIDE.any(first, last) {
                 return None;
             }
             Some(g.absent.range(first..last).filter(|block| !g.held.contains(*block)).collect())
@@ -4025,7 +4025,7 @@ fn guard_ahead_now(ranges: &[(usize, usize)]) {
     {
         let mut collect = |g: &Guards| {
             for &(first, last) in &blocks {
-                if g.clean.range(first..last).count() == last - first && !BESIDE.any(first, last) {
+                if (first >= last || g.clean.0.all(first, last)) && !BESIDE.any(first, last) {
                     #[cfg(feature = "diagnostics")]
                     tally(3, 1);
                     continue;
@@ -5699,6 +5699,39 @@ mod parts_tests {
         // A page never written before: what was not named was never written.
         assert_eq!(j.note(9, 0b100, 9), 0);
         assert_eq!(j.parts_since(9, 5), 0b100);
+    }
+}
+
+#[cfg(test)]
+mod clean_all_tests {
+    use super::Blocks;
+
+    /// `Bits::all` over a range says what counting its blocks one by one said,
+    /// the empty range (true by the count) left to the caller (after
+    /// TaynanGT/Vice-Tay 20c5818d).
+    #[test]
+    fn all_says_what_the_count_said() {
+        let b = Blocks::new();
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let base = 3 * Blocks::IN_PIECE - 300;
+        for _ in 0..400 {
+            let at = base + (next() % 600) as usize;
+            if next() % 3 == 0 { b.remove(at); } else { b.insert(at); }
+        }
+        for _ in 0..4000 {
+            let first = base + (next() % 600) as usize;
+            let last = first + (next() % 140) as usize;
+            let counted = b.range(first..last).count() == last - first;
+            assert_eq!(first >= last || b.0.all(first, last), counted, "{first}..{last}");
+        }
+        b.insert_all(base..base + 200);
+        assert!(b.0.all(base, base + 200) && b.0.all(base + 63, base + 129));
     }
 }
 
