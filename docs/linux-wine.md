@@ -3188,6 +3188,23 @@ cost nothing on the frame and leave the picture as it was. One commit each.
   (ProjectLeonida/mandy cb30a595, after TaynanGT/Vice-Tay 0f102de): a copy of 0 bytes into a
   placed shader-visible heap no longer makes the next submission wait a heap sync; unit test.
 
+### A list fills the same table constants once: `VICTORY_CONSTANTS_ONCE` (issue #60, runs 714-715, 2026-12-03)
+
+- **What.** A table's constant buffer is filled at submission into scratch memory its slot shows
+  (`HostList::constants`, was `defer_constants`). Now, until the list next writes title memory, a
+  second slot showing the same bytes joins the first fill (`FillTo::Slots`) instead of a fill of
+  its own; on the card each slot is pointed at the bytes read once (ProjectLeonida/mandy 357c7102,
+  TheGeogeo). Ours keys on the source the fill reads after `forward_fill` too, and moves the
+  remembered steps when refreshes are put among the steps (`take_coming`'s splice), which theirs
+  does not. On in the code, `=0` as before; A/B-able; a frame line counts asked and filled.
+- **Town**, Gapfels' save standing still (714, stopped after 38 phases; frame interval 8.333 ms
+  and MangoHud's own 60 fps limit lifted, `MANGOHUD_CONFIG=read_cfg,fps_limit=0`): 822 constant
+  buffers asked a frame, **309 filled** (62 % joined); frame **-0.13 ± 0.09 ms** (about +0.3 fps,
+  not significant); the submitting thread waits for the card 6.5 -> 5.8 ms; card 98 % either way.
+  That run's idle camera wandered (5,987 draws a frame): judged within the run only.
+- **Boat** (715, on): 556 asked, 219 filled; frames 140-160 s the same as 707's (median rmse
+  0.012), light and skin unchanged. Kept by the rule for neutral changes.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
