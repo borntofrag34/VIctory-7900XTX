@@ -36,9 +36,11 @@ pub mod structure;
 /// blocks); 0x4c00_0007: a pixel program's killed lanes go on with their
 /// live quad (anoyarou d8d7473), 4,857 programs; 0x4c00_0008:
 /// `VICTORY_KILL_CONTINUE` (lobomfz/VIctory-xmem 3a05601), in the shader
-/// cache's key when on: 1,149 programs with it set, none without; upstream's own
-/// numbers stay below.)
-pub const TRANSLATOR_VERSION: u32 = 0x4c00_0008;
+/// cache's key when on: 1,149 programs with it set, none without; 0x4c00_0009:
+/// `v_bfe_u32/i32` as DXIL `Ubfe`/`Ibfe` and 32-bit integer min/max/min3/max3/med3
+/// as `IMax/IMin/UMax/UMin` (readmet3xt-lab/foxhound PR 381, issue #96);
+/// upstream's own numbers stay below.)
+pub const TRANSLATOR_VERSION: u32 = 0x4c00_0009;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
