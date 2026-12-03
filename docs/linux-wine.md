@@ -3205,6 +3205,24 @@ cost nothing on the frame and leave the picture as it was. One commit each.
 - **Boat** (715, on): 556 asked, 219 filled; frames 140-160 s the same as 707's (median rmse
   0.012), light and skin unchanged. Kept by the rule for neutral changes.
 
+### The title's present goes once the frame ahead is nearly sent: `VICTORY_PRESENT_RELEASE=<n>`, off (issue #60, runs 716-717, 2026-12-03)
+
+- **What.** The title waiting at its present goes on once the present ahead of it is being done
+  or has at most `n` submissions in front of it in the line, never with two presents ahead
+  (Androtim/MiniVI 405926d6, PiloteCode; 2 in their play line). Unset: as before. A/B-able.
+- **Town**, Gapfels' save standing still, `=2`, two A/B runs in both orders (120 fps cap,
+  MangoHud's limit lifted; 717 with the awake keys, draws steady at ~7,700):
+
+  | | 716 | 717 |
+  |---|---|---|
+  | median fps | 39.4 -> 39.1 (-0.3 ± 0.2) | 40.3 -> 39.4 (**-0.9 ± 0.1**) |
+  | mean fps | the same | the same |
+  | p90 (the slowest tenth) fps | 34.7 -> 36.5 (**+1.7 ± 0.3**) | 34.5 -> 36.0 (**+1.5 ± 0.1**) |
+
+  Frames come more evenly; their mean does not change, and the median frame is slower.
+- **Off by default**: the agreed test was "the p90 better with the median not worse"; the
+  median is worse in 717. `VICTORY_PRESENT_RELEASE=2` for steadier frames.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
