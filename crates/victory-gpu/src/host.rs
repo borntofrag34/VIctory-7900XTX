@@ -1358,6 +1358,18 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
 
 #[cfg(test)]
 mod tests {
+    /// A fence wait is met by a signal in the line of the same fence to its
+    /// value or more; not by a lower value, nor by another fence's.
+    #[test]
+    fn a_fence_wait_is_met_by_a_signal_in_the_line() {
+        let line = [(0x1000, 5), (0x2000, 9)];
+        assert!(super::signal_queued(line.into_iter(), 0x1000, 5));
+        assert!(super::signal_queued(line.into_iter(), 0x1000, 4));
+        assert!(!super::signal_queued(line.into_iter(), 0x1000, 6));
+        assert!(!super::signal_queued(line.into_iter(), 0x3000, 1));
+        assert!(!super::signal_queued([].into_iter(), 0x1000, 1));
+    }
+
     /// A list of ours is found by its name, with the debug layer's note or not.
     #[cfg(feature = "diagnostics")]
     #[test]
@@ -3770,8 +3782,12 @@ const WHY_FENCE: usize = 10;
 /// bottom-of-pipe write; fence signals set behind flights.
 /// Then: the settles for title memory read, by what read it (a buffer
 /// copy, a fill of upload memory, a texture); page remaps that waited for
-/// flights which may write the pages ([`land_before_remap`]).
-static LATE_STATS: [std::sync::atomic::AtomicU64; 19] = [const { std::sync::atomic::AtomicU64::new(0) }; 19];
+/// flights which may write the pages ([`land_before_remap`]); looks at a
+/// fence wait that a signal in the line met ([`LATE_FENCE_MET`]).
+static LATE_STATS: [std::sync::atomic::AtomicU64; 20] = [const { std::sync::atomic::AtomicU64::new(0) }; 20];
+/// [`LATE_STATS`]' place for [`late_fence_met`] (a wait may be looked at
+/// more than once).
+const LATE_FENCE_MET: usize = 19;
 
 /// Since the last frame-rate line: the microseconds settles waited for the
 /// card, by why they settled (the `WHY_` places).
@@ -4304,6 +4320,53 @@ pub(crate) fn late_signal(
     Ok(())
 }
 
+/// A queue stands at a wait for `fence` (its address) to reach `value`,
+/// which the fence does not meet now: whether a signal of it to `value` or
+/// more already stands in the line behind flights in the air
+/// (`VICTORY_LATE_FENCE`, off unless 1; from lobomfz/VIctory-xmem #212). The
+/// host queue is one line in order: what the waiting queue submits now runs
+/// on the card behind those flights, which is the order the wait asks for,
+/// and our thread does not wait for the card. What it prepares on the CPU
+/// still waits for flights that write what it reads ([`late_blocked`]), as
+/// behind a met [`late_met`]. A signal the relay has already taken out of the
+/// line to land it (`in_hand`) is not seen here: the wait then goes as
+/// before, for the card (cautious, not wrong).
+pub(crate) fn late_fence_met(fence: usize, value: u64) -> bool {
+    if !late_fence() {
+        return false;
+    }
+    let line = line();
+    let met = signal_queued(
+        line.line.iter().filter_map(|item| match item {
+            Late::Signal(f, v) => Some((f.as_this() as usize, *v)),
+            _ => None,
+        }),
+        fence,
+        value,
+    );
+    if met {
+        LATE_STATS[LATE_FENCE_MET].fetch_add(1, Ordering::Relaxed);
+    }
+    met
+}
+
+/// Whether one of `signals` (fence address, value) sets `fence` to `value`
+/// or more.
+fn signal_queued(mut signals: impl Iterator<Item = (usize, u64)>, fence: usize, value: u64) -> bool {
+    signals.any(|(f, v)| f == fence && v >= value)
+}
+
+/// `VICTORY_LATE_FENCE`: [`late_fence_met`]; off unless 1 (or on in its
+/// phases of `VICTORY_AB`).
+fn late_fence() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_LATE_FENCE") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_LATE_FENCE"))
+}
+
 /// A queue stands at `wait`, which memory does not meet now ([`late`]):
 /// whether it is met once the flights in the air have run. A flight's
 /// bottom-of-pipe write of a value that meets it says yes without a wait
@@ -4827,7 +4890,8 @@ fn late_line(frames: f64) {
          title memory changed under shader writes {:.1}, title memory read {:.1} (by a buffer copy {:.1}, a fill of upload memory {:.1}, \
          a texture {:.1}), a step of ours {:.1}, {} lists in the air {:.1}, \
          bottom-of-pipe writes (VICTORY_LATE_WAIT_WRITES=0) {:.1}, a blocking fence wait {:.1}; \
-         {:.1} waits for memory values met by a flight's bottom-of-pipe write, {:.1} fence signals set behind flights",
+         {:.1} waits for memory values met by a flight's bottom-of-pipe write, {:.1} fence signals set behind flights, \
+         {:.1} looks at fence waits met by a signal in the line (VICTORY_LATE_FENCE)",
         s[0],
         s[1],
         if s[1] > 0.0 { s[11] / s[1] } else { 0.0 },
@@ -4848,6 +4912,7 @@ fn late_line(frames: f64) {
         s[WHY_FENCE],
         s[13],
         s[14],
+        s[LATE_FENCE_MET],
     );
     {
         let w: Vec<f64> = LATE_WAITED.iter().map(|w| w.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames).collect();
