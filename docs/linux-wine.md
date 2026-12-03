@@ -3050,6 +3050,36 @@ texture all six ways there and reads words written as R32_UINT back through R9G9
   and such lines already there are passed over by the warm and by the runtime
   (`known::bad_line_key`). Unit tests. No `warm-bad.txt` on this machine.
 
+### Preventive fixes: crashes, freezes and stale bookkeeping (issue #97, runs 686-687, 2026-12-03)
+
+Eight fixes from other lines, none seen failing here; kept because they act where they should,
+cost nothing on the frame and leave the picture as it was. One commit each.
+
+- **A console instruction rewritten under another thread's fault** (`console_insn.rs`,
+  readmet3xt-lab/foxhound b83bf21b): every place the module rewrites is noted (`REPLACED`, 256
+  places) before its compare-and-swap; a fault at a noted place whose bytes are by now the new
+  ones resumes there instead of crashing. CLWB goes through the same aligned 16-byte store (NOPs,
+  or a short jump over it where it crosses its 16 bytes) instead of byte by byte.
+  `readable()`/`writable()` no longer overflow past the top of the address space (mandy 3cd5de60).
+  **Not reached on this machine:** the Ryzen 9 9900X (Zen 5) has CLWB, CLZERO, MONITORX/MWAITX
+  and RDPRU, so nothing faults; this is for Intel processors. Unit tests only.
+- **A panicking job spread over threads** (`shadow::wide`, `wide_each`; foxhound 889e88a7): caught,
+  said as an error and counted done, so the submitting thread no longer waits for ever holding the
+  submission lock.
+- **One-place fixes:** a section let go takes its size with it (`inplace.rs`, foxhound f6150850);
+  `buffer_bytes` leaves out a copy that names no plausible object (above 47 bits or off 8 bytes),
+  once warned (Darner 8d4ca164); the 32-bit `XMemFreeDefault` tells the GPU side before releasing
+  (mandy 1341d658); port 1's `arrange` forgets the slice a page leaves for an unowned one (mandy
+  3b5e702f); `XTaskQueueTerminate` on a composite queue cancels only its own tasks (mandy
+  156827c1); a `HostHeap` that goes takes its queued flips and held-back slots with it
+  (Androtim/MiniVI 3c0d9247, the `FLIPS`/`NEW_PENDING` half).
+- **Runs.** Town, Gapfels' save standing still, the line of runs 682-685: 21.8 ms median frame
+  (682-685: 20.4 to 24.0), card 95 % busy. Boat save to the boat (run 687, frames from 100 to
+  175 s kept): interview, iguana, pool and boat as before. No fault, no device lost, no amdgpu
+  timeout; none of the new warnings came up, and no shader-visible heap went in either run (the
+  heap fix sleeps here). Unit tests of the fixes pass under Wine; the 7 tests that fail in
+  `victory-gpu`, `victory-hle` and `victory-loader` fail the same at 12ad82576.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
