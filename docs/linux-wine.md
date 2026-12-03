@@ -3223,6 +3223,20 @@ cost nothing on the frame and leave the picture as it was. One commit each.
 - **Off by default**: the agreed test was "the p90 better with the median not worse"; the
   median is worse in 717. `VICTORY_PRESENT_RELEASE=2` for steadier frames.
 
+### The title's threads on every processor: `VICTORY_TITLE_FREE` (issue #60, runs 718-719, 2026-12-03)
+
+- **What.** The title's `SetThreadAffinityMask` / `SetThreadGroupAffinity` and
+  `SetProcessPriorityBoost` are bound to ours: its threads run on any processor of the process and
+  keep the boost when woken (Androtim/MiniVI 80c97d4f, after bigboss22869 and VIctory-NVIDIA PR
+  2803). On unless `0`; A/B-able (its pins set again at each turn).
+- **It acts under Wine:** with it off, 30 title threads are pinned (8 to CPUs 0-7, 11 to 8-12,
+  3 to 8-13, 7 to 0-13, one alone on 13; some on the CCD of our list threads, 6-11,18-23); with
+  it on all 55 run on 0-23 (`/proc/<pid>/task/*/status`, by phase).
+- **Town**, two A/B runs in both orders (120 fps cap, MangoHud's limit lifted): median fps
+  41.3 -> 41.4 (+0.1 ± 0.3) and 44.8 -> 44.7 (-0.1 ± 0.3); slowest tenth -0.1 ± 0.5 and
+  +0.4 ± 0.6. Nothing: the card paces (98-99 % busy). Kept on by the rule for neutral changes.
+  (718's view still wandered, 2,757-9,867 draws a phase; 719 with the stick pushes 5,360-7,305.)
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
