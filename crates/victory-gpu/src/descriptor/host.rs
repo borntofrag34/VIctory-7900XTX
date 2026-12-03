@@ -546,6 +546,36 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
 
 static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
 
+/// Shader-visible heaps of ours dropped since the start ([`HostHeap`]'s `Drop`).
+pub(crate) static HEAPS_GONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A heap that goes takes its queued flips ([`FLIPS`]) and held-back slots ([`NEW_PENDING`])
+/// with it. Both are keyed by the heap's address and nothing else removed them: a heap made
+/// again at that address inherited them, and an entry left there made an insert find it present
+/// already, which skipped the slot's move to neutral and the queueing of its flip. After
+/// Androtim/MiniVI 3c0d9247 (MiniVI #282), its `FLIPS` and `NEW_PENDING` half.
+impl Drop for HostHeap {
+    fn drop(&mut self) {
+        let heap = std::ptr::from_ref(self) as usize;
+        let flips = {
+            let mut flips = FLIPS.lock().unwrap_or_else(|e| e.into_inner());
+            let before = flips.len();
+            flips.retain(|f| f.heap != heap);
+            before - flips.len()
+        };
+        let held = {
+            let mut pending = NEW_PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            let before = pending.len();
+            pending.retain(|&(h, _, _)| h != heap);
+            before - pending.len()
+        };
+        let gone = HEAPS_GONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if gone <= 8 || gone.is_power_of_two() {
+            tracing::info!(gone, flips, held, slots = self.count, "a shader-visible heap of ours is gone: its queued flips and held-back slots go with it");
+        }
+    }
+}
+
 /// Queues the flip of a slot whose texture's upload ahead of the lists has
 /// run. Lists sent before this moment read the slot by index, recorded
 /// against what it showed (the neutral texture): the flip waits until every
@@ -6681,6 +6711,29 @@ fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A heap that goes takes its queued flips and held-back slots with it, and no other
+    /// heap's: a heap made again at its address does not inherit them.
+    #[test]
+    fn a_heap_that_goes_takes_its_flips_and_held_slots() {
+        // Boxed, as in its title heap's cell: dropped where it lies.
+        let Some(heap) = HostHeap::new(false, 8).map(Box::new) else { return };
+        let (own, other) = (std::ptr::from_ref::<HostHeap>(&heap) as usize, 0xbabe_cafe_usize);
+        // Keys no real record has.
+        let (k1, k2) = (u64::MAX - 101, u64::MAX - 202);
+        let flip = |heap: usize, key: u64| Flip { after: u64::MAX, heap, index: 1, handle: 0, key, late: None, asked: 0 };
+        NEW_PENDING.lock().unwrap().extend([(own, 1, k1), (other, 2, k2)]);
+        FLIPS.lock().unwrap().extend([flip(own, k1), flip(other, k2)]);
+        drop(heap);
+        let pending = NEW_PENDING.lock().unwrap();
+        assert!(!pending.contains(&(own, 1, k1)) && pending.contains(&(other, 2, k2)));
+        drop(pending);
+        let mut flips = FLIPS.lock().unwrap();
+        assert!(!flips.iter().any(|f| f.heap == own && f.key == k1));
+        assert!(flips.iter().any(|f| f.heap == other && f.key == k2));
+        flips.retain(|f| f.key != k2);
+        NEW_PENDING.lock().unwrap().remove(&(other, 2, k2));
+    }
 
     /// Every host sampler heap backs all 2,048 hardware descriptors and
     /// reserves slot 2,047 as a null sentinel so `umin(index, 2047)` in
