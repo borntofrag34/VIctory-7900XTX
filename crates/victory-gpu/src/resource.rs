@@ -3066,8 +3066,33 @@ pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     if this.is_null() {
         return None;
     }
+    if !plausible_object(this as usize) {
+        // A copy named 0xc000000258a98ace at Darner (a tagged value, not an object), and
+        // reading it as a resource ended the process after 93 minutes (Darner 8d4ca164,
+        // Codeberg #120).
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!(resource = ?this, "copy names no resource; left out (logged once)"));
+        return None;
+    }
     let r = resource(this);
     (r.desc.dimension == BUFFER).then(|| (r.data(), r.desc.width))
+}
+
+/// Whether `at` can be a runtime object at all: a user-mode address (below the 47-bit line) on
+/// an 8-byte boundary. Free to check, unlike reading the object.
+fn plausible_object(at: usize) -> bool {
+    at >> 47 == 0 && at.is_multiple_of(align_of::<usize>())
+}
+
+#[cfg(test)]
+mod plausible_object_tests {
+    /// Tagged values are no objects; an aligned user address may be.
+    #[test]
+    fn tagged_values_are_no_objects() {
+        assert!(!super::plausible_object(0xc000_0002_58a9_8ace));
+        assert!(!super::plausible_object(0x0000_0258_aae7_2b04));
+        assert!(super::plausible_object(0x0000_0258_aae7_2b00));
+    }
 }
 
 impl Resource {
