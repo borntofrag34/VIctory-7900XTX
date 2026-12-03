@@ -280,14 +280,24 @@ pub const WATCHDOG: Site = Site {
 /// the focus every five seconds, run sw-ctl) ended the run there. With the
 /// store gone the watchdog's loop goes on (`VICTORY_TITLE_WATCHDOG=1`: the
 /// title's store kept).
+///
+/// The store is followed by an `int3` (+0x2215c40), and the title's code
+/// goes on after it (`mov rax, r15` ...): with only the store taken out,
+/// "goes on" fell on the breakpoint, and `0x80000003` at +0x2215c40 ended
+/// the run whenever the watchdog fired (runs 557-566 and 691, issue #102).
+/// The site holds both, twelve bytes, and [`HEARTBEAT_CODE`] covers both.
 pub const HEARTBEAT: Site = Site {
     at: 0x2215c35,
-    what: "the title's heartbeat watchdog's store to address 0",
-    bytes: &[0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], // mov dword [0], 0
+    what: "the title's heartbeat watchdog's store to address 0 and the int3 behind it",
+    bytes: &[0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xcc], // mov dword [0], 0 ; int3
 };
 
 /// What goes at [`WATCHDOG`]: eleven bytes of no-op (a 9-byte and a 2-byte `nop`).
 pub const WATCHDOG_CODE: [u8; 11] = [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x90];
+
+/// What goes at [`HEARTBEAT`]: twelve bytes of no-op (a 9-byte and a 3-byte
+/// `nop`), over the store and the `int3` behind it.
+pub const HEARTBEAT_CODE: [u8; 12] = [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0f, 0x1f, 0x00];
 
 /// Whether the title's hang handler keeps its store to address 0
 /// (`VICTORY_TITLE_WATCHDOG=1`; by default it is taken out).
@@ -439,7 +449,7 @@ unsafe fn apply(base: usize, size: usize, scale_and_upscaler: bool) {
     }
     if !title_watchdog_kept() {
         asked.push((&WATCHDOG, WATCHDOG_CODE.to_vec(), "logs and returns".to_owned()));
-        asked.push((&HEARTBEAT, WATCHDOG_CODE.to_vec(), "goes on".to_owned()));
+        asked.push((&HEARTBEAT, HEARTBEAT_CODE.to_vec(), "goes on".to_owned()));
     }
     for (site, code, value) in asked {
         // SAFETY: the caller's promise.
@@ -531,6 +541,49 @@ mod tests {
         assert!(changed.iter().all(|&i| (0x2c..0x30).contains(&i) || (0x36..0x3a).contains(&i) || (0x64..0x68).contains(&i)));
         assert_eq!(picker_code(7), [0xb8, 7, 0, 0, 0, 0xc3]);
         assert_eq!(pool_check_code(), [0x48, 0x3d, 0xff, 0xff, 0x1f, 0x00, 0xeb, 0x01]);
+    }
+
+    #[test]
+    fn the_watchdog_codes_cover_their_sites_whole() {
+        // Each code is the length of its site: nothing of the title's is left
+        // half-covered behind it.
+        assert_eq!(WATCHDOG_CODE.len(), WATCHDOG.bytes.len());
+        assert_eq!(HEARTBEAT_CODE.len(), HEARTBEAT.bytes.len());
+        // The heartbeat site is the store to address 0 and the int3 behind
+        // it (+0x2215c40), which "goes on" fell on (issue #102).
+        assert_eq!(HEARTBEAT.bytes[..11], [0xc7, 0x04, 0x25, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!((HEARTBEAT.at + 11, HEARTBEAT.bytes[11]), (0x2215c40, 0xcc));
+        // Long no-ops only: no breakpoint, and the 9-byte nop then the 3-byte one.
+        assert!(!HEARTBEAT_CODE.contains(&0xcc) && !WATCHDOG_CODE.contains(&0xcc));
+        assert_eq!(HEARTBEAT_CODE[..9], WATCHDOG_CODE[..9]);
+        assert_eq!(HEARTBEAT_CODE[9..], [0x0f, 0x1f, 0x00], "nop dword [rax]");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_heartbeat_code_takes_the_int3_out() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, VirtualAlloc, VirtualFree};
+        // SAFETY: fresh memory of our own, read-only to code as the image's is.
+        unsafe {
+            let place = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, 0x40) as *mut u8;
+            assert!(!place.is_null());
+            let site = Site { at: 0x100, what: "test", bytes: HEARTBEAT.bytes };
+            std::ptr::copy_nonoverlapping(site.bytes.as_ptr(), place.add(0x100), site.bytes.len());
+            // The title's next instruction, kept as it is.
+            std::ptr::copy_nonoverlapping([0x4c, 0x89, 0xf8].as_ptr(), place.add(0x10c), 3);
+            // A build with the store there but no int3 behind it: not written.
+            std::ptr::copy_nonoverlapping(HEARTBEAT.bytes.as_ptr(), place.add(0x200), 11);
+            *place.add(0x20b) = 0x90;
+            let mut old = 0;
+            windows_sys::Win32::System::Memory::VirtualProtect(place.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old);
+            assert_eq!(write(place as usize, 0x1000, &site, &HEARTBEAT_CODE), Patched::Done);
+            assert_eq!(std::slice::from_raw_parts(place.add(0x100), 12), HEARTBEAT_CODE);
+            assert_eq!(std::slice::from_raw_parts(place.add(0x10c), 3), [0x4c, 0x89, 0xf8]);
+            let at = Site { at: 0x200, ..site };
+            assert_eq!(write(place as usize, 0x1000, &at, &HEARTBEAT_CODE), Patched::Differs);
+            assert_eq!(*place.add(0x20b), 0x90);
+            VirtualFree(place.cast(), 0, MEM_RELEASE);
+        }
     }
 
     #[cfg(windows)]
