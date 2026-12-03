@@ -3302,6 +3302,38 @@ normal view not measured again), the native bit-field extract (slower, not merge
 build (45.3 in 730-737 against 43.8 in 738-745, two batches: less sure). No hang or reset of
 the card in the 30 runs.
 
+### The heartbeat watchdog's int3, and two preventive fixes from Darner (issue #102, runs 760-761, 2026-12-03)
+
+- **The crash.** Runs 557-566 and 691 ended on `0x80000003` at image+0x2215c40, the heartbeat
+  watchdog's thread. In the image the game runs (`fsr-native-4k-sdr/victory-image-b99f876b74d4a77f.dll`,
+  the same bytes in the plain one) the 11-byte `mov dword [0], 0` we take out at +0x2215c35 is
+  followed by an `int3` (`cc`), then the title's code goes on (`mov rax, r15` ...). So "goes on"
+  fell on the breakpoint each time the watchdog fired. The site `HEARTBEAT` is now 12 bytes (store
+  + `cc`, checked byte for byte), and `HEARTBEAT_CODE` is a 9-byte and a 3-byte `nop` over both.
+  `VICTORY_TITLE_WATCHDOG=1` keeps the title's bytes as before. Unit tests: each code covers its
+  site whole; the 12-byte write leaves the next instruction alone and refuses a build without the
+  `int3`. The log line is now `patched site=0x2215c35 what="... and the int3 behind it"
+  value="goes on"`. The watchdog fires rarely (7 runs since 2026-12-02): success is no `0x80000003` at
+  +0x2215c40 in later runs.
+- **Run 556** ended on another `int3`, +0x19f4f58: `call +0x2478440 ; test al, al ; jne +1 ; int3`,
+  a title assert that failed 0.5 s after start, just after "unified memory: the driver did not
+  bind physical pages there" (the `VICTORY_UM` series only). Not the watchdog; not patched.
+- **`VICTORY_SKIP_TITLE_ASSERTS=1`** (off, in no play line; tyr0nsur/Darner 6ff7e83a): a
+  diagnostic switch. The loader's handler steps over an `int3` of the title's image when the next
+  byte is code (not `cc` padding), logged once per site. A skipped check can fail further on.
+- **xmem `Pages::take`** (Darner 63986c37): once the page numbers in order ran out, the fallback
+  counted the never-given numbers from `next_page` up as free, and a later take in order could give
+  the same number twice; `next_page` now goes to `PAGE_LIMIT` at the first fallback. Preventive
+  (that fallback's log line is in none of our logs). Unit test extended.
+- **Indirect window** (`draw.rs`, Darner ff80a7a8, CodeFloe #190, the `draw.rs` hunk only): with no
+  whole record left before the arguments' end, the window of one record at the longer step read
+  past them; the plain stride is kept now. Preventive.
+- **Town**, Gapfels' save standing still (awake keys), 600 s at 120 fps cap, read from 100 s:
+  base (`6fbe19183`, run 760) 42.7 fps median, 42.9 mean, slowest tenth 41.3; with the four
+  commits (run 761) 43.7 median, 43.7 mean, slowest tenth 42.4 (23.4 -> 22.9 ms median), draws
+  7,245 / 7,179 a frame. Within the ~2 % between runs: neutral. Same picture (frame 8192).
+  No `0x80000003` in either run. Merged under the rule for neutral changes.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
