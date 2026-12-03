@@ -11,6 +11,13 @@ mod fsr_4k;
 #[cfg(any(windows, test))]
 const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
 
+/// The retail build's two stores of its "drawn this frame" flags, offsets in
+/// its image (`or byte [r9+9eh], 1` and `or byte [r9+31h], 80h`), made to look
+/// first with `VICTORY_WRITE_SITES=auto` (`victory_loader::write_sites`): they
+/// are written at nearly every use of an object and nearly never change it,
+/// a guard fault each (after TrustNo1-Coder/Darner 5f72767b, `DARNER_WRITE_SITES`).
+const RETAIL_FLAG_STORES: [usize; 2] = [0x4e9_d2ae, 0x4e9_d821];
+
 #[cfg(any(windows, test))]
 fn skip_cpu_check(value: Option<&str>) -> bool {
     value == Some("1")
@@ -105,6 +112,7 @@ pub fn run(
     // whole run (two blocks of 114.7 MB each for the title, in
     // physical memory: run 65's memory map).
     let image_name = prepared.file_name();
+    let retail = prepared.original_hash.to_hex().as_str() == fsr_4k::RETAIL_BUILD;
     drop(prepared);
     drop(original);
     victory_hle::runtime::set_main_image(image.base());
@@ -206,7 +214,9 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
-        unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        let known: &[usize] = if retail { &RETAIL_FLAG_STORES } else { &[] };
+        // SAFETY: as above.
+        unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size, known) };
     }
     // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots.

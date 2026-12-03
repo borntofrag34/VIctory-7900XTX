@@ -280,16 +280,23 @@ pub unsafe fn apply(name: &str, base: usize, size: usize, list: &str) -> usize {
     done
 }
 
-/// [`apply`] with the file `VICTORY_WRITE_SITES` names.
+/// [`apply`] with the file `VICTORY_WRITE_SITES` names; with
+/// `VICTORY_WRITE_SITES=auto`, with the places of `known` (offsets in the
+/// image, known for its build by the caller) and no file.
 ///
 /// # Safety
 /// As [`apply`].
-pub unsafe fn apply_asked(name: &str, base: usize, size: usize) {
+pub unsafe fn apply_asked(name: &str, base: usize, size: usize, known: &[usize]) {
     let Some(file) = std::env::var_os("VICTORY_WRITE_SITES") else {
         return;
     };
-    let Ok(list) = std::fs::read_to_string(Path::new(&file)) else {
-        return;
+    let list = if file == "auto" {
+        known.iter().map(|offset| format!("{name} {offset:x}\n")).collect()
+    } else {
+        let Ok(list) = std::fs::read_to_string(Path::new(&file)) else {
+            return;
+        };
+        list
     };
     // SAFETY: by the caller.
     let places = unsafe { apply(name, base, size, &list) };
