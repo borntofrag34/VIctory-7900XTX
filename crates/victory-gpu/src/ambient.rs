@@ -146,10 +146,17 @@ pub(crate) fn skin_named(container: &[u8]) -> bool {
     container.windows(NAME.len()).any(|w| w == NAME)
 }
 
-/// `VICTORY_SKIN_FILL` (default on; `0`: off): skin's probe atlas gets the
-/// stand-in's light ([`fill`]).
+/// `VICTORY_SKIN_FILL` (off by default; `1`: on): skin's probe atlas gets the
+/// stand-in's light ([`fill`]). Off since it was merged (2026-12-04): no
+/// picture changed here and it only adds work (issue #56).
 pub(crate) fn skin_fill() -> bool {
-    crate::toggled!("VICTORY_SKIN_FILL")
+    const NAME: &str = "VICTORY_SKIN_FILL";
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick(NAME) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on(NAME))
 }
 
 fn parse_skin_layers(set: &str) -> Option<bool> {

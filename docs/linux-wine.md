@@ -2124,12 +2124,12 @@ Four picture fixes from other builds were tried; two are kept.
   longer makes a neighbour that starts inside its first 4 KiB stale when their bytes do not
   meet, and views at address 0 are left out. Its effect shows in the log (the first 48 stale
   views said were all at address 0 without it, true replacements with it), but no frame here
-  changed: no black walls on far buildings either way. On the fork's branch `i55-held`
+  changed: no black walls on far buildings either way. On tag `archive/i55-held`
   (`VICTORY_STALE_TEXTURES=head` there is the rule before).
 - **Not kept: the packed light read as bytes** (n-romanovich/NVIctory `19a45d19`): a view
   placed on a texture the card writes copied again when the list had uploaded that view from
   title memory first. The 59 such views of each run (R9G9B9E5, `read_as=67`) are reached, but
-  no frame changed. On `i55-held` too (`VICTORY_ALIAS_AFTER_UPLOAD=0`), with the list's last
+  no frame changed. On `archive/i55-held` too (`VICTORY_ALIAS_AFTER_UPLOAD=0`), with the list's last
   source per view cleared with the list, which NVIctory's version does not do.
 - SlaktarnVI's texture fixes of the same commit (no title-memory write lost, a card copy no
   longer overwritten: `texture.rs` +993, `shadow.rs` +1,415, a new `shadow/pending.rs`) are
@@ -2217,7 +2217,7 @@ same draws, from the run where the switch flips most often:
 The card's gfx engine was 93-94 % busy in both runs: what these take off the processors
 does not shorten the frame here. No picture changed in the boat mission with all six on
 (run 379), and no card hang. Not merged (neutral); the six are on the fork's branch
-`i58-held`, on by default there, for a machine whose processors set the pace.
+`i58-held` then; merged on 2026-12-04, off by default (see "Held changes merged off" below), for a machine whose processors set the pace.
 
 Merged, as changes of speed with the same result: `Shadow::take` compares by words with
 AVX2 (`word_runs`, leotux 54b3420d; `word_runs_are_the_dword_runs` holds them equal),
@@ -2247,8 +2247,8 @@ with five switches, the order reversed in the second (runs 384, 385), read with
 | `VICTORY_THIN_BAKE` (on): the decoration bake's programs known by name (`PS_BakeDecorations_*`, `PS_DecorationBlend_*`), not by four hashes; under `VICTORY_THIN` a list that binds one has its calls translated at the call | fcompanies c63780a7 with MJ26gaming 10ac68f9 | 12 log lines (up to 128 lists) of bake binds per run, each bake program logged once, none of them among the four old hashes | -0.70 ± 0.32 ms | merged |
 | `VICTORY_KEPT_SWEEP` (on; `0` counts only; a number from 2: frames): a slot kept on another texture by `VICTORY_KEEP_SHOWN` and still on it 120 frames later with the title's record unchanged is remade from its new view | MJ26gaming 7b0084ab + 0cccaf65 | 1,835-1,895 slots remade at the boat, 311-476 in town; the sweep 5 µs a frame | +0.16 ± 0.47 ms | merged |
 | `VICTORY_KEEP_SHOWN=checked`: a slot moved to a texture of the same description elsewhere is kept on the old one only if the first and last 4 KiB of both are equal, neutral otherwise | VIctory-NVIDIA #280 (#2102 would make it the default) | run 383: 249 kept, 66,832 shown neutral | (separate runs) | merged, off: the default stays 1, as on VIctory-NVIDIA's main |
-| `VICTORY_COPY_CLIP`: a texture copy larger than its destination level cut to it | MJ26gaming 73774182 | never: 0 copies cut at the boat or in town | -0.56 ± 0.58 ms | held (`i56-held`) |
-| `VICTORY_SKIN_FILL`: skin's probe atlas given the light stand-in's value | BrayanOfficiel 7591da38 (Dathinel 1a57fd88) | fills every frame, ~2,000 skin draws in 10 s; but no picture changed: the office and the hairdresser's close-ups (runs 380, 381) differ by less than 1 level in 255 on the faces | -0.65 ± 0.24 ms | held (`i56-held`) |
+| `VICTORY_COPY_CLIP`: a texture copy larger than its destination level cut to it | MJ26gaming 73774182 | never: 0 copies cut at the boat or in town | -0.56 ± 0.58 ms | merged 2026-12-04 |
+| `VICTORY_SKIN_FILL`: skin's probe atlas given the light stand-in's value | BrayanOfficiel 7591da38 (Dathinel 1a57fd88) | fills every frame, ~2,000 skin draws in 10 s; but no picture changed: the office and the hairdresser's close-ups (runs 380, 381) differ by less than 1 level in 255 on the faces | -0.65 ± 0.24 ms | merged 2026-12-04 |
 | `VICTORY_PORT_LATE`: pages learnt by card-step learning booked, and placed in port 1's in-place area at the next run | SlaktarnVI 4e355e19 | not run | | held (`i56-held`), off |
 
 Not ported:
@@ -2481,7 +2481,7 @@ in town, and the picture at the boat was not checked by a series by turns. CI gr
 commit; both compares give the same hashes and flags on the card and on the software
 adapter (`card_compare_batch_matches_single_pass`).
 
-Not merged, on the fork's branch `i60-parts-one-call`: the joined parts of a submission in
+Merged later (runs 704-707, below): the joined parts of a submission in
 one call to the queue (`VICTORY_PARTS_ONE_CALL`, after mich0206 `2cc6fa38`). Run 448, stopped
 after 11 phases, shows 18.4 calls a frame in place of 35; its frame and picture are not
 measured. `VICTORY_SUBMIT_SPLIT` and `VICTORY_ASK_FIRST` are not ported: the card paces.
@@ -2499,13 +2499,13 @@ seen the others' verdicts) and judged by that:
 | Change | Where | Verdict |
 |---|---|---|
 | `VICTORY_LAND_ASIDE` (on; `=0` as before): the landed host lists are reset by the helper thread `victory-late-wait`, not by the submitting thread (TaynanGT/Vice-Tay d0766573, VIctory-NVIDIA #1298) | was `i58-held` | **merged** (`8faa78c8`). Acting: 1.7-2.3 ms a frame of resets on the helper, 0.02-0.05 on the submitting thread (runs 444, 445; 2.03 and 0.00 in runs 376-377). Frame -0.29 ± 0.22 ms (runs 376-377). Read: no list is reset while in use or left unreset (every flight put in the line pokes the helper under the line's lock; above 64 ready flights the submitting thread lands them itself), no lock added. Boat, by turns: wrong decorations in 1 run of 6, the branch 2 of 6. |
-| `VICTORY_MAPPED_BATCH` | `i58-held` | held. A new buffer's view reaches the live heap before anything has waited for its mapping (`shared_buffer`, `mapped_card_buffer`, `uav_buffer` return unwaited; `mirror_inner` puts the view in at once; the hold-back covers texture views only): a list already on the card that reads the slot by index would fault and lose the device. Not seen in a run; the frame gave nothing to set against it (-0.23 ± 0.23 ms). |
-| `VICTORY_NARROW_BARRIERS` | `i58-held` | held. No defect found by reading. But it is the card's work it would lighten, and where the card paces it read +0.06 ± 0.25 ms; and frames recorded with it lose some 743 waits a frame (the recorder does not record `Barrier`). |
-| `VICTORY_TEXTURE_IDLE_BACKOFF` | `i58-held` | held. A texture changed behind its guard can stay stale for 512 frames where it was 64 (with `VICTORY_TEXTURE_HASH_EVERY=64`); the interval is not reset when the change is found on the no-wait path (`play.sh` sets `VICTORY_TEXTURE_NO_WAIT=1`). With decorations already baked wrong one run in four, not now. |
-| `VICTORY_SKIN_FILL` | `i56-held` | held. It only adds work (a dispatch over the atlas every frame, a view, the state set again); its -0.65 ± 0.24 ms is not explained by the code; its A/B could not have shown a picture change (the atlas keeps the last fill while off). |
+| `VICTORY_MAPPED_BATCH` | merged off (2026-12-04) | held. A new buffer's view reaches the live heap before anything has waited for its mapping (`shared_buffer`, `mapped_card_buffer`, `uav_buffer` return unwaited; `mirror_inner` puts the view in at once; the hold-back covers texture views only): a list already on the card that reads the slot by index would fault and lose the device. Not seen in a run; the frame gave nothing to set against it (-0.23 ± 0.23 ms). |
+| `VICTORY_NARROW_BARRIERS` | merged off (2026-12-04) | held. No defect found by reading. But it is the card's work it would lighten, and where the card paces it read +0.06 ± 0.25 ms; and frames recorded with it lose some 743 waits a frame (the recorder does not record `Barrier`). |
+| `VICTORY_TEXTURE_IDLE_BACKOFF` | merged off (2026-12-04) | held. A texture changed behind its guard can stay stale for 512 frames where it was 64 (with `VICTORY_TEXTURE_HASH_EVERY=64`); the interval is not reset when the change is found on the no-wait path (`play.sh` sets `VICTORY_TEXTURE_NO_WAIT=1`). With decorations already baked wrong one run in four, not now. |
+| `VICTORY_SKIN_FILL` | merged off (2026-12-04) | held. It only adds work (a dispatch over the atlas every frame, a view, the state set again); its -0.65 ± 0.24 ms is not explained by the code; its A/B could not have shown a picture change (the atlas keeps the last fill while off). |
 | `VICTORY_FILL_PLACED_SOURCE`, `VICTORY_COPY_CLIP` | held | never fire here (0 a frame). |
 | `VICTORY_LATE_WAIT_LISTS=512` | default stays 256 | +0.26 ± 0.25 ms, nothing seen acting. |
-| `VICTORY_STALE_TEXTURES`'s new rule, `VICTORY_ALIAS_AFTER_UPLOAD` | `i55-held` | held. +0.84 ± 0.47 and +0.50 ± 0.51 ms together: a cost is not ruled out, and there is no figure for each. |
+| `VICTORY_STALE_TEXTURES`'s new rule, `VICTORY_ALIAS_AFTER_UPLOAD` | `archive/i55-held` | held. +0.84 ± 0.47 and +0.50 ± 0.51 ms together: a cost is not ruled out, and there is no figure for each. |
 | `VICTORY_PORT_LATE`; the builder's calls left out (`VICTORY_BVH_SKIP_OFF`) | held | never run; the black shorts of run 284. |
 | The fork's pull requests 47, 73, 74 | open | not measured here as they now are: 47 is `VICTORY_EARLY_DEPTH` alone, 73 a new version (the one measured cost ~1 ms), 74 belongs to issue #67. |
 
@@ -3082,7 +3082,7 @@ texture all six ways there and reads words written as R32_UINT back through R9G9
   width 0 and 32). Town, standing still, old and new build by turns with `seq-runs.sh` (both with
   `VICTORY_ALIAS_SHARE=1`): **+1.10 ± 0.23 ms a frame with it** fitted on draws from second 100
   (+0.90 ± 0.22 from 130, +1.20 ± 0.28 from 60); by thousands of draws +0.9 (3k), +1.0 (4k),
-  -0.3 (7k). Slower here: not merged, kept on the fork's branch `i96-bfe-held`. Not split: min/max
+  -0.3 (7k). Slower here: not merged, kept as tag `archive/i96-bfe-held`. Not split: min/max
   alone was not measured (on RADV, NIR likely made `imin`/`imax` of the compare and select already).
 - **`bury()` drops nothing before `lag` submissions have finished** (pablogonz12/Scarlight PR 372):
   `checked_sub` instead of `saturating_sub`, so an object retired before the first submission
@@ -3236,8 +3236,8 @@ cost nothing on the frame and leave the picture as it was. One commit each.
 
 - **What.** The joined parts of a submission (`VICTORY_JOIN_PARTS`) went to the queue a call
   each; now in one call, each part's first list behind a wait for all work at the start of its
-  prelude (after mich0206/AntoninMichelq 2cc6fa38, `VICTORY_PART_CALLS`; our branch
-  `i60-parts-one-call`, 8bd76d9b, measured now). On in the code, `=0` as before; A/B-able.
+  prelude (after mich0206/AntoninMichelq 2cc6fa38, `VICTORY_PART_CALLS`; merged as
+  `9c6307d8b`, measured now). On in the code, `=0` as before; A/B-able.
 - **Town**, Gapfels' save standing still, two A/B runs in both orders (704, 706; 705 lost to
   other load on the machine, residual sd 11 ms): calls to the queue **40 -> 18** a frame for ~310
   lists, 22 waits for all work; frame **-0.24 ± 0.07** and **-0.24 ± 0.14 ms** (medians fitted on
@@ -3439,7 +3439,7 @@ right and left triggers.
   `watch` journal: `writes_after`) and by a thread ahead. The layout is given for the retail
   build only (`RETAIL_GRAPHICS_HEAP` in `apps/victory/src/run.rs`). Its `CBV_ALIGN` half
   (`48dab5c9`, `0f8f872a`) was not taken: renderer port 5 already reads constants where the title
-  has them. Read once at the start: not A/B-able. Kept on the fork's branch `i104-heap-twin-held`
+  has them. Read once at the start: not A/B-able. Kept as tag `archive/i104-heap-twin-held`
   (`cf47787ca`), not merged.
 - **Under Wine.** `VirtualAlloc2` with `MEM_WRITE_WATCH` below 4 GiB works, and `GetWriteWatch`
   gives the 4 KiB pages written (unit test `the_private_heap_is_watched_below_4_gib`); Proton's
@@ -3554,6 +3554,21 @@ the known list (`net::only_loopback_is_reachable`, `xgamesave::a_kept_blob_past_
 device loss, no amdgpu timeout, picture as before. Its frames (median 44.6 fps over the run) do
 not compare with drives 774/792 (43.4/43.3): part of it is in the cinematic camera, and no switch
 lets an A/B in one run.
+
+### Held changes merged off: issues #56 and #58's branches (2026-12-04)
+
+`i56-held` and `i58-held` were merged onto linux-wine and the branches deleted. What they hold
+was measured neutral here (the card paces) and judged in the table above; it is kept for a
+machine whose processors set the pace. Merged **off by default**, `=1` turns each on:
+`VICTORY_SKIN_FILL`, `VICTORY_TEXTURE_IDLE_BACKOFF`, `VICTORY_MAPPED_BATCH` (its view-before-mapping
+risk above stands: do not turn it on without a series), `VICTORY_NARROW_BARRIERS` (`1`, or
+`place`, `groups`, `buffers`). On by default as on the branch, since they never fire here (0 a
+frame): `VICTORY_COPY_CLIP`, `VICTORY_FILL_PLACED_SOURCE` (`=0` as before). Not taken:
+`VICTORY_PORT_LATE` (never run; its places in `card_steps.rs` and `watch.rs` were rewritten since).
+Unit tests: the four known failures, plus `watch::rearm_tests` flaky on linux-wine itself (one
+failure in three runs at `24fd01309`, six passes of six with these commits). Branches with
+measured costs (`i55-held`, `i96-bfe-held`, `i104-heap-twin-held`) and pull request 100's
+`i60-late-fence` are kept as tags `archive/<name>`.
 
 ## Tools
 

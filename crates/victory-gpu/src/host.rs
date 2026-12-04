@@ -265,8 +265,10 @@ pub(crate) fn not_resident() -> D3D12_HEAP_FLAGS {
 
 /// Whether [`mapped`] sends its copy and leaves the wait for it to the next
 /// [`mapped_barrier`], taken once before a list that can name the memory is
-/// given to the card (on by default; `VICTORY_MAPPED_BATCH=0`: every call
-/// waits, as before). The wait is needed only before such a list runs, and
+/// given to the card (off by default, every call waits as before;
+/// `VICTORY_MAPPED_BATCH=1`: on, for a machine whose processors set the pace,
+/// issue #58; a view of a new buffer may reach the heap before its mapping is
+/// waited for, so it stays off here). The wait is needed only before such a list runs, and
 /// taken once a call it was 0.4-0.5 ms some 160 times a second in town
 /// (run 352: ~60 ms of waiting a second). A/B-able as
 /// `VICTORY_AB=<s>,VICTORY_MAPPED_BATCH` in diagnostics builds: the barrier
@@ -278,7 +280,7 @@ fn mapped_batch() -> bool {
         return on;
     }
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_MAPPED_BATCH").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| crate::switch::on("VICTORY_MAPPED_BATCH"))
 }
 
 /// The highest value [`ASIDE`]'s fence was signalled with for new memory

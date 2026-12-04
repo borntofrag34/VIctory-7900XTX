@@ -196,11 +196,18 @@ fn hash_every() -> u64 {
 /// instead of 12 (readmet3xt-lab/foxhound #83, RTX 4070). The cost: a texture
 /// written that way after a long still spell shows the write up to
 /// [`idle_most`] frames late (then it is hot, [`hot_textures`]).
-/// `VICTORY_TEXTURE_IDLE_BACKOFF=0`: every texture on the period, as before;
-/// A/B-able as `VICTORY_AB=<s>,VICTORY_TEXTURE_IDLE_BACKOFF` in diagnostics
-/// builds.
+/// Off by default (every texture on the period, as before):
+/// `VICTORY_TEXTURE_IDLE_BACKOFF=1` turns it on, for a machine whose
+/// processors set the pace (issue #58); A/B-able as
+/// `VICTORY_AB=<s>,VICTORY_TEXTURE_IDLE_BACKOFF` in diagnostics builds.
 fn idle_backoff() -> bool {
-    crate::toggled!("VICTORY_TEXTURE_IDLE_BACKOFF")
+    const NAME: &str = "VICTORY_TEXTURE_IDLE_BACKOFF";
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick(NAME) {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on(NAME))
 }
 
 /// The longest interval of an idle texture's turns, in frames, under a
