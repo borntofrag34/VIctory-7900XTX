@@ -768,15 +768,15 @@ fn lanes_that_skip_a_compare_read_0_of_its_mask() {
     let want: Vec<u32> = (0..32).map(|lane| u32::from(lane < 8)).collect();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut ran = 0;
+    let mut software_skipped = 0;
     for (label, warp) in [("hardware", false), ("warp", true)] {
         let Ok(host) = Host::new(warp) else {
             eprintln!("no SM 6.6 {label} device; skipped");
             continue;
         };
         if skip_software(&host) {
-            eprintln!(
-                "{label}: the software adapter is skipped (VICTORY_TESTS_ALLOW_SOFTWARE_SKIP=1)"
-            );
+            eprintln!("{label}: the software adapter is skipped");
+            software_skipped += 1;
             continue;
         }
         let (root, pso) = host
@@ -804,7 +804,12 @@ fn lanes_that_skip_a_compare_read_0_of_its_mask() {
         assert_eq!(out[0][1..], want[..], "{label}: by lane");
         ran += 1;
     }
-    assert!(ran > 0 || std::env::var("VICTORY_TESTS_ALLOW_SOFTWARE_SKIP").is_ok_and(|v| v == "1"));
+    if ran == 0 && software_skipped > 0 {
+        // A runner with no card (CI): only software adapters, all skipped.
+        eprintln!("only software adapters; the GPU check not run");
+        return;
+    }
+    assert!(ran > 0, "no SM 6.6 device available");
 }
 
 #[test]
