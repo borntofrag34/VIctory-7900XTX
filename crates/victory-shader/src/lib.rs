@@ -49,7 +49,7 @@ pub mod structure;
 /// mesh loops left through their exit at the limit, 16-bit writes over the
 /// registers the host lacks (VIctory-NVIDIA 6bbb6bca without its oracle tests,
 /// 291 programs).)
-pub const TRANSLATOR_VERSION: u32 = 0x4c00_000a;
+pub const TRANSLATOR_VERSION: u32 = 0x4c00_000b;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};

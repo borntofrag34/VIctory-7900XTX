@@ -3709,3 +3709,15 @@ The result is the same up to float rounding: the order of the sum and `rsqrt` di
 - Picture: the same shot of the car park in both runs (frame 1024, daylight) looks the same. Run 835 (after, again) gives the same figures.
 
 Point 5 of the same issue (`TAKE_BLOCKS`, mandy `d920d850`) was not ported. The bytes sent up a frame in town are already small here: 3.4-4.1 MB a frame on average (at most 10), in runs 806-829, against their 27-28 MB before the change.
+
+### The legacy multiply in the one form Mesa makes a single instruction of (issue #96, xmem PR 257, runs 835-839, 2026-12-04)
+
+lobomfz/VIctory-xmem PR 257 (prinzjo). In `legacy_mul` (`crates/victory-shader/src/emit/lower.rs`), when one factor is known finite, the zero test was on that factor alone. It is now always `min(|a|,|b|) == 0 ? 0 : a*b`, the only form Mesa's NIR recognises as `fmulz` (`v_mul_dx9_zero_f32`); the zero comes out +0 in every case, as on the console. `TRANSLATOR_VERSION` 0x4c00_000a → 0x4c00_000b. No switch: a translator change is kept or not by its version.
+
+- **It acts.** At the same translator version, 15,668 of 25,694 programs come out different. Refusals: 195 before and after, all `GS_VoxelizeGeneric`.
+- **Tests.** victory-shader's tests under Wine: 330 pass. The one failure (`stub_pipeline_is_created`) fails on the base too.
+- **Card time.** Town, still, `VICTORY_GPU_TIMING`. Run 835 (without it) against 837 (with it, cache warmed by run 836): total 23.6 → 23.4 ms a frame (median of the last 15 lines), within the noise.
+  - Two compute pipelines of one command a frame go down in every run: `2dc364df` 0.53-0.54 → 0.50 ms, `be6ce5d8` 0.16-0.20 → 0.14-0.15 ms.
+  - `776d835d` swings 0.52-0.67 ms between runs without the change, so its 0.51 ms says nothing.
+- **Picture.** Boat save, Lucia's interview, captured at 95-112 s: run 838 (base, i108 at 5145a2b0d) against run 839 (with it). The same shots; lips and skin look the same.
+- Runs 833-834 (the first with it, slow) overlapped another session's runs and are void.
