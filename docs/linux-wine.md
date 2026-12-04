@@ -328,12 +328,18 @@ captured at the same moments, mean grey (0-255) by numpy, the darkest 30 % of pi
 | 783 | | FSR 4.1.1, Proton's INT8 build | 30.9 | 2.0 |
 | 784 | | + `AUTO_EXPOSURE=0` | 30.6 | 2.0 |
 | 785 | | + `PRE_EXPOSURE=0.25` too | 30.5 | 2.0 |
+| 786 | same, upscaling: `VICTORY_FSR_4K=quality` (1280x720 -> 1920x1080) | FSR 4.1.2 | 31.0 | 2.2 |
+| 787 | | + `AUTO_EXPOSURE=0` | 31.1 | 2.1 |
+| 788 | | + `PRE_EXPOSURE=0.25` too | 31.4 | 2.1 |
+| 789 | | FSR 4.1.1, Proton's INT8 build | 31.2 | 2.0 |
+| 790 | | + `AUTO_EXPOSURE=0` | 31.4 | 2.0 |
+| 791 | | + `PRE_EXPOSURE=0.25` too | 30.9 | 2.0 |
 
 In town the standing view drifts between runs (a few points either way); the interview is the
-same shot, subtitle for subtitle, and its four settings cannot be told apart by eye. With render
-size equal to output size, neither AMD's 4.1.2 nor Proton's 4.1.1 darkens the shade here, so the
-switches change nothing we can see and stay off. Not tested: an upscaling mode (render smaller
-than output, as xmem's 1440p) and a night scene.
+same shot, subtitle for subtitle, and its settings cannot be told apart by eye. Neither AMD's
+4.1.2 nor Proton's 4.1.1 darkens the shade here, at native size or upscaling from 720p, so the
+switches change nothing we can see and stay off. Not tested: an output above 1080p (xmem's was
+1440p) and a night scene.
 
 ## People without a head, in about every other run
 
