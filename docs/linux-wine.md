@@ -3490,10 +3490,14 @@ Town drives by hand (Gapfels' save, Carlos through Sunshine), each switch turned
   Merged under the rule for neutral changes, on in `play-1080p.sh` (`fd6c77cac`); `=0`: zlib-rs.
   libdeflate (C, MIT) through `libdeflater`/`libdeflate-sys` 1.26.1 (Apache-2.0), pinned; its
   `build.rs` only compiles libdeflate's C files with `cc`.
-- **Left for a drive:** DirectStorage's oldest batch first and one worker woken per read (PRBC
-  `49aacaa`, after ReVIctory `f49e421`) and the placed texture made outside the table's lock
-  (lobomfz/VIctory-xmem PR 355, `4e6ec00a`), all three A/B-able, on the fork's branch
-  `i105-three-ab`.
+- **Four lock and order changes, one drive** (run 792, 10 min, the four switches turned every 10 s
+  in all combinations, 68 phases fitted on draws, 42 fps): DirectStorage's oldest batch first
+  (`VICTORY_DSTORAGE_ORDER`, PRBC `49aacaa` after ReVIctory `f49e421`) -0.32 ± 0.51 ms; one worker
+  woken per read (`VICTORY_DSTORAGE_WAKE`) +0.15 ± 0.51; the placed texture made outside the
+  table's lock (`VICTORY_PLACED_UNLOCKED`, lobomfz/VIctory-xmem PR 355 `4e6ec00a`) -0.08 ± 0.51;
+  pipeline loads waiting only for the same exact name (`VICTORY_LIBRARY_NAME_GATE`, PR 335
+  `1d234cc0`) -0.29 ± 0.51. The same warnings as runs 772-773, no error. All neutral, all
+  merged on (`15e9d43d7`, `b1ac1dfde`); `=0` (`fair`, `all` for the first two) as before.
 
 ## Tools
 
