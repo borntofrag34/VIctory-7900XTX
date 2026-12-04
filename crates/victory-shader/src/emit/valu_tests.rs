@@ -173,6 +173,7 @@ fn build_cs(body: &[u32], threads: u32, lds_bytes: u32) -> HostShader {
         outputs: Vec::new(),
         prims: Vec::new(),
         mesh_stride: 0,
+        early_depth: false,
     })
     .expect("lower");
 
@@ -1403,6 +1404,26 @@ fn v_cvt_rpi_i32_f32_rounds_without_an_intermediate_f32_sum() {
     });
 }
 
+/// `v_cvt_f32_u32` over the edge values of unsigned integers: each rounds
+/// once to the nearest float (ties to even), as Rust's `u32 as f32` does.
+/// (VIctory-NVIDIA #2018, dc3dd4e1, whose cases this follows.)
+#[test]
+fn v_cvt_f32_u32_rounds_once_at_the_edges() {
+    // v_cvt_f32_u32 v0, v1 (VOP1 opcode 0x006)
+    let shader = build_valu_cs(&[vop1(0x006, 0, vgpr(1))]);
+    let edges: [u32; 35] = [
+        0, 1, 2, 3, 7, 0x1F, 0x20, 0x21, 0x3F, 0x40, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000,
+        0xFFFF, 0x1_0000, 0x7F_FFFF, 0x80_0000, 0xFF_FFFF, 0x100_0000, 0x7FFF_FFFF, 0x8000_0000,
+        0x8000_0001, 0xFFFF_FFFF, 0xFFFF_FFFE, 0xFFFF_FFE0, 0x1234_5678, 0xDEAD_BEEF,
+        0x5555_5555, 0xAAAA_AAAA, 0xFF00_0001, 0x00FF_FF00, 0x0100_0001,
+    ];
+    let inputs: Vec<[u32; 4]> = edges.iter().map(|&x| [x, 0, 0, 0]).collect();
+    run_cases(&shader, &inputs, |backend, i, [x, ..], got| {
+        let want = (edges[i] as f32).to_bits();
+        assert_eq!(got, want, "{backend}: v_cvt_f32_u32({x:#010x}) = {got:#010x}, want {want:#010x}");
+    });
+}
+
 #[test]
 fn v_cvt_u16_and_i16_f16_saturate() {
     // v_mov_b32 v0, 0; v_cvt_u16_f16 / v_cvt_i16_f16 v0, v1 (VOP1 0x052 / 0x053).
@@ -2578,6 +2599,7 @@ fn whole_wave_f64_sum_and_cvt_f32_f64() {
         outputs: Vec::new(),
         prims: Vec::new(),
         mesh_stride: 0,
+        early_depth: false,
     })
     .expect("lower");
 
@@ -2854,6 +2876,7 @@ fn halves_go_through_a_table_as_they_are_and_name_their_views() {
         outputs: Vec::new(),
         prims: Vec::new(),
         mesh_stride: 0,
+        early_depth: false,
     })
     .expect("lower");
     assert_eq!(lowered.half_views, [(1, 0), (1, 8)]);
@@ -3011,6 +3034,7 @@ fn half_places_are_the_descriptors_the_program_loads() {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            early_depth: false,
         })
         .expect("lower")
     };
@@ -3133,6 +3157,7 @@ fn a_format_load_read_as_halves_loads_the_integer() {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            early_depth: false,
         })
         .expect("lower");
         HostShader {

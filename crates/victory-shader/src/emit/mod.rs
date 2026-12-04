@@ -903,6 +903,7 @@ fn emit_program(
         }
         _ => 0,
     };
+    let early_depth = early_depth_program(c, native, &outputs);
     let l = lower::lower(&lower::Parts {
         native,
         p,
@@ -913,6 +914,7 @@ fn emit_program(
         outputs,
         prims,
         mesh_stride,
+        early_depth,
     })?;
     let wave_size = l.wave_size;
     let shader = HostShader {
@@ -939,6 +941,28 @@ fn emit_program(
         half_views: l.half_views,
     };
     Ok((shader, wave_size))
+}
+
+/// The cell-window prepass of the title tests depth before its shader runs:
+/// with the late test the pane shows across the character's hair (xmem
+/// fe13f182, PRs #13, #2, #7). Limited to that one program by the blake3 of
+/// its container. Off for a pixel program that exports depth or coverage.
+fn early_depth_program(
+    c: &Container,
+    native: &NativeProgram,
+    outputs: &[container::SigElement],
+) -> bool {
+    const CELL_WINDOW_PREPASS: &str =
+        "d16aa6328e7f5025ea1252a86a511e4d8dc2a674a8c77aa0db7d8f4c66b51cb9";
+    const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
+    const DEPTH_OR_COVERAGE_EXPORT: u32 = 0b111 | 1 << 8;
+    matches!(
+        &native.io,
+        crate::native::StageIo::Ps { db_shader_control, .. }
+            if db_shader_control & DEPTH_BEFORE_SHADER != 0
+                && db_shader_control & DEPTH_OR_COVERAGE_EXPORT == 0
+    ) && !outputs.iter().any(|out| matches!(out.kind, 14 | 17..=20))
+        && blake3::hash(c.bytes).to_hex().as_str() == CELL_WINDOW_PREPASS
 }
 
 /// The title's vertex output interpolation lives in PSV0. A float packed
@@ -2679,6 +2703,7 @@ mod tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            early_depth: false,
         })
         .unwrap();
         // The calls that read the SRV: 28 a dword, 7 with four a call.
@@ -2808,6 +2833,7 @@ mod tests {
                 outputs: Vec::new(),
                 prims: Vec::new(),
                 mesh_stride: 0,
+                early_depth: false,
             })
             .unwrap();
             super::shader::CONSTANTS_RAW_HERE.set(None);
@@ -2967,6 +2993,7 @@ mod tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            early_depth: false,
         })
         .unwrap();
         let mut dxil = l.dxil;

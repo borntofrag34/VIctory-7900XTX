@@ -86,6 +86,8 @@ pub(crate) struct Parts<'a> {
     pub prims: Vec<SigElement>,
     /// Mesh: what the group id arrives multiplied by.
     pub mesh_stride: u32,
+    /// The depth test before the shader (ForceEarlyDepthStencil): `emit`.
+    pub early_depth: bool,
 }
 
 enum Stop {
@@ -1855,6 +1857,9 @@ impl<'a> Lower<'a> {
             }
         }
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
+        if x.early_depth {
+            s.flags |= flags::EARLY_DEPTH_STENCIL;
+        }
         s.inputs = x.inputs.clone();
         s.outputs = x.outputs.clone();
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
@@ -14547,6 +14552,7 @@ mod tests {
             outputs: vec![],
             prims: vec![],
             mesh_stride: 0,
+            early_depth: false,
         })
         .map(|_| ())
     }
@@ -14597,6 +14603,7 @@ mod tests {
             outputs: vec![],
             prims: vec![],
             mesh_stride: 0,
+            early_depth: false,
         })
     }
 
@@ -14767,6 +14774,7 @@ mod tests {
             outputs: vec![],
             prims: vec![],
             mesh_stride: 0,
+            early_depth: false,
         }).unwrap();
 
         let container =

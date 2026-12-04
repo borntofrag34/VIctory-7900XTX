@@ -108,6 +108,8 @@ pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
 pub(crate) mod flags {
     pub const RAW_BUFFERS: u64 = 1 << 4;
     pub const DOUBLES: u64 = 1 << 2;
+    /// ForceEarlyDepthStencil in the DXIL entry properties.
+    pub const EARLY_DEPTH_STENCIL: u64 = 1 << 3;
     pub const STENCIL_REF: u64 = 1 << 11;
     pub const TYPED_UAV_LOADS: u64 = 1 << 13;
     /// Unordered views in a vertex, geometry or mesh program.
