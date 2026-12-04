@@ -3689,3 +3689,23 @@ In the repository:
   hands the runtime its rectangle, `VICTORY_FULLSCREEN_AT`). A monitor switched on or off
   while the title runs ends it or leaves it frozen: Wine's X error `BadRRCrtc` on
   `RRGetCrtcInfo` (run Q1), no more frames and no word in the log (run Q3).
+
+### The ambient light's compute passes rewritten for the card (issue #96 point 6, runs 831-832, 2026-12-04)
+
+From Androtim/MiniVI `001702fc` (the `ambient.rs` half only; its `card_steps.rs` half is left out).
+Ported by hand into `crates/victory-gpu/src/ambient.rs`, because our file has diverged (the `stats` buffer, the `Alpha` role).
+- `mean`: 64 threads sum the 2,304 cells, then halve the sums in group-shared memory. Before, one thread summed them all.
+- `gather`: groups of 8x8 points (20x12 dispatched, was 20x45 groups of 8x2) read the cells 64 at a time into group-shared memory; `rsqrt` for `1/sqrt`.
+- `raise`: the golden-angle taps turned by a rotation, not a cosine and a sine each.
+- Not ported: their `seen_fast`, since the compiler already takes the uniform part out of the loops, and their barriers naming one buffer, which change nothing under vkd3d-proton and could drop a dependency.
+
+The result is the same up to float rounding: the order of the sum and `rsqrt` differ. No switch: the old shaders are not kept.
+
+**Measured.** Town, Gapfels save, still-awake keys, `VICTORY_GPU_TIMING=1 VICTORY_D3D12_DRED=1`.
+- For the card time of each pass, each ambient pass is now a noted command of its own in timing runs (`Ambient keep`, `mean`, `gather`, ...). Before, its time went to the title's command before it.
+- Run 831 (before): ambient 1.7 ms of the card a frame in 16 of its 24 ten-second lines. In the last lines: gather 0.44, mean 0.23, raise 0.12 ms.
+- Run 832 (after): ambient 0.3 ms a frame in 19 of 24 lines. Gather and mean are no longer among the 40 heaviest; raise stays at 0.12 ms.
+- The whole card time dropped 20.5 → 19.2 ms a frame (means over the run).
+- Picture: the same shot of the car park in both runs (frame 1024, daylight) looks the same. Run 835 (after, again) gives the same figures.
+
+Point 5 of the same issue (`TAKE_BLOCKS`, mandy `d920d850`) was not ported. The bytes sent up a frame in town are already small here: 3.4-4.1 MB a frame on average (at most 10), in runs 806-829, against their 27-28 MB before the change.

@@ -479,13 +479,25 @@ void keep(uint3 at : SV_DispatchThreadID) {
     }
     cells[at.y * CX + at.x] = float4(sum / 25.0, 1.0);
 }
+// The cells summed by 64 threads, then halved in group-shared memory (one
+// thread summing all 2,304 took 0.23 ms of the card a frame in town, run 831;
+// Androtim/MiniVI 001702fc).
+groupshared float3 mean_sum[64];
 [RootSignature(RS)]
-[numthreads(1, 1, 1)]
-void mean() {
-    float3 sum = 0;
-    for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
+[numthreads(64, 1, 1)]
+void mean(uint3 gtid : SV_GroupThreadID) {
+    uint tid = gtid.x;
+    float3 part = 0;
+    for (uint i = tid; i < CELLS; i += 64) part += cells[i].rgb;
+    mean_sum[tid] = part;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = 32; stride > 0; stride >>= 1) {
+        if (tid < stride) mean_sum[tid] += mean_sum[tid + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (tid != 0) return;
     float4 was = cells[CELLS];
-    float3 now = sum / CELLS;
+    float3 now = mean_sum[0] / CELLS;
     // (`jump` > 0: a change of more than that factor either way is
     // followed at once, as a new room is.)
     float a = max(dot(now, LUMA), 1e-5), b = max(dot(was.rgb, LUMA), 1e-5);
@@ -508,28 +520,44 @@ void place(uint3 at : SV_DispatchThreadID) {
 #endif
 
 #ifdef GATHER
+// Groups of 8x8 points (20x12 of them; the last row's extra threads only
+// load) read the cells 64 at a time into group-shared memory (0.44 ms of the
+// card a frame in town in groups of 16 reading them all, run 831;
+// Androtim/MiniVI 001702fc). CELLS is a multiple of 64.
+groupshared float4 tile_at[64];
+groupshared float3 tile_lit[64];
 [RootSignature(RS)]
-[numthreads(8, 2, 1)]
-void gather(uint3 at : SV_DispatchThreadID) {
+[numthreads(8, 8, 1)]
+void gather(uint3 at : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID) {
+    uint tid = gtid.y * 8 + gtid.x;
+    uint2 q = min(at.xy, uint2(PX - 1, PY - 1));
     float2 size = float2(width, height);
-    float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(PX, PY)), size);
+    float3 p = seen(int2((float2(q) + 0.5) * size / float2(PX, PY)), size);
     float r2 = 0.25 + 0.0025 * p.z * p.z;
+    float r2q = 0.25 * r2;
     float whole = 0;
     float3 toward = 0, light = 0, red = 0, green = 0, blue = 0;
-    for (uint i = 0; i < CELLS; i++) {
-        float4 c = cells[CELLS + 1 + i];
-        float3 L = cells[i].rgb;
-        float3 d = c.xyz - p;
-        float dd = dot(d, d);
-        float w = c.w / (dd + r2);
-        float3 dir = d / sqrt(dd + 0.25 * r2);
-        whole += w;
-        toward += w * dir;
-        light += w * L;
-        red += w * L.r * dir;
-        green += w * L.g * dir;
-        blue += w * L.b * dir;
+    for (uint base = 0; base < CELLS; base += 64) {
+        tile_at[tid] = cells[CELLS + 1 + base + tid];
+        tile_lit[tid] = cells[base + tid].rgb;
+        GroupMemoryBarrierWithGroupSync();
+        [unroll(8)] for (uint j = 0; j < 64; j++) {
+            float4 c = tile_at[j];
+            float3 L = tile_lit[j];
+            float3 d = c.xyz - p;
+            float dd = dot(d, d);
+            float w = c.w / (dd + r2);
+            float3 dir = d * rsqrt(dd + r2q);
+            whole += w;
+            toward += w * dir;
+            light += w * L;
+            red += w * L.r * dir;
+            green += w * L.g * dir;
+            blue += w * L.b * dir;
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
+    if (at.x >= PX || at.y >= PY) return;
     whole = max(whole, 1e-6);
     light /= whole;
     toward /= whole;
@@ -712,13 +740,20 @@ void raise(uint3 at : SV_DispatchThreadID) {
     if (strength > 0.0 && px >= 1.5 && c.z < 400.0) {
         float sum = 0.0;
         const int N = 12;
+        // The golden angle (2.399963) turned by a rotation each tap rather
+        // than a cosine and a sine (Androtim/MiniVI 001702fc).
+        const float CA = -0.7373688780783201, SA = 0.6754902942615237;
+        float inv_r2 = 1.0 / (radius * radius);
+        float bias = 0.004 * c.z + 0.005;
+        float a0 = noise * 6.2831853;
+        float2 dir = float2(cos(a0), sin(a0));
         for (int i = 0; i < N; i++) {
-            float a = i * 2.399963 + noise * 6.2831853;
-            float2 o = float2(cos(a), sin(a)) * (sqrt((i + 0.5) / N) * px);
+            float2 o = dir * (sqrt((i + 0.5) / N) * px);
             float3 v = seen(p + int2(round(o)), size) - c;
             float vv = dot(v, v);
-            float over = dot(v, n) - 0.004 * c.z - 0.005;
-            sum += max(over, 0.0) / sqrt(vv + 1e-6) * saturate(1.0 - vv / (radius * radius));
+            float over = dot(v, n) - bias;
+            sum += max(over, 0.0) * rsqrt(vv + 1e-6) * saturate(1.0 - vv * inv_r2);
+            dir = float2(dir.x * CA - dir.y * SA, dir.x * SA + dir.y * CA);
         }
         open = saturate(1.0 - strength * 2.0 * sum / N);
     }
@@ -1257,6 +1292,23 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(5, pass.stats.GetGPUVirtualAddress());
         let run = |pso: &ID3D12PipelineState, x, y, z| {
+            // Timing runs: each pass a command of its own, by its pipeline.
+            #[cfg(feature = "diagnostics")]
+            if crate::host::timing() {
+                let name = [
+                    (&pass.keep, "keep"),
+                    (&pass.mean, "mean"),
+                    (&pass.air, "air"),
+                    (&pass.place, "place"),
+                    (&pass.gather, "gather"),
+                    (&pass.raise, "raise"),
+                    (&pass.reflect, "reflect"),
+                ]
+                .iter()
+                .find(|(p, _)| *p == pso)
+                .map_or("other", |(_, n)| *n);
+                list.note_op(|| format!("Ambient {name}"));
+            }
             l.SetPipelineState(pso);
             l.Dispatch(x, y, z);
             uav_barrier(l);
@@ -1271,7 +1323,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
             Role::Resolve => {
                 if constant == 0.0 {
                     run(&pass.place, 8, 9, 1);
-                    run(&pass.gather, 20, 45, 1);
+                    run(&pass.gather, 20, 12, 1);
                     GATHERED.store(true, Ordering::Relaxed);
                 }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
@@ -1280,7 +1332,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 // The points afresh, from this frame's depth: the diffuse
                 // stand-in makes them later in the frame.
                 run(&pass.place, 8, 9, 1);
-                run(&pass.gather, 20, 45, 1);
+                run(&pass.gather, 20, 12, 1);
                 GATHERED.store(true, Ordering::Relaxed);
                 run(&pass.reflect, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
                 DEPTH_RAN_MS.store(clock_ms(), Ordering::Relaxed);
