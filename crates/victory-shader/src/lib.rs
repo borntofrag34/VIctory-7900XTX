@@ -37,8 +37,15 @@ pub mod structure;
 /// live quad (anoyarou d8d7473), 4,857 programs; 0x4c00_0008:
 /// `VICTORY_KILL_CONTINUE` (lobomfz/VIctory-xmem 3a05601), in the shader
 /// cache's key when on: 1,149 programs with it set, none without; upstream's own
-/// numbers stay below.)
-pub const TRANSLATOR_VERSION: u32 = 0x4c00_0008;
+/// numbers stay below; 0x4c00_0009 (issue #61): LDS accesses past the program's
+/// allocation read 0 and drop writes (DexNom 0603b733), the uniform and
+/// constant lane masks of v_cndmask, a lane mask joined with data on a skip
+/// edge, SCC of s_lshl<n>_add and of signed add and subtract, centroid reads,
+/// float-to-integer without double rounding, VCCZ at the guest wave width,
+/// bitwise abs and neg of v_mov and v_cndmask (14,427 programs change in text
+/// by that step alone), and of v_cmp_class (507 more); pictures checked on nine
+/// recorded frames.)
+pub const TRANSLATOR_VERSION: u32 = 0x4c00_0009;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};

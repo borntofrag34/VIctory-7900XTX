@@ -3252,3 +3252,10 @@ fn a_format_load_read_as_halves_loads_the_integer() {
     }
     assert!(ran > 0, "no SM 6.6 device available");
 }
+
+/// The software adapter (WARP) cannot run the wave32 compute shaders of the
+/// tests that read lanes, so those tests skip it.
+fn skip_software(host: &Host) -> bool {
+    host.adapter_name()
+        .is_some_and(|name| name.contains("Microsoft Basic Render"))
+}
