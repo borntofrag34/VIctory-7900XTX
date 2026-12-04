@@ -131,6 +131,10 @@ pub(crate) enum C {
     WaitsForGroups,
     WaitsForBuffers,
     IndirectBounded,
+    /// With `VICTORY_SHADOW_WHOLE=0`: bytes of host copies' refreshes copied
+    /// again that every range noted as taken whole would have kept
+    /// (`Shadow::copy_stale`, issue #106).
+    WholeWouldKeep,
 }
 const COUNTERS: usize = 80;
 /// One of some sets of counters, each in lines of the processor's memory of
@@ -1309,7 +1313,8 @@ pub(crate) fn log(frames: f64) {
          threads); {:.1} ms waiting for pipelines; dynamic slots: {:.0} tables asked, {:.0} \
          refused, {:.1} ms searching; notes {:.1} ms; shader-written ranges: {:.0} steps in \
          {:.1} submissions, snapshots {:.1} ms, {:.1} MB compared back; sparse reads {:.1} ms; \
-         guards {:.1} ms; {:.1} MB copied whole (memory not watched); {:.1} frame waits \
+         guards {:.1} ms; {:.1} MB copied whole (memory not watched); {:.2} MB copied again that \
+         more ranges taken whole would have kept (VICTORY_SHADOW_WHOLE=0); {:.1} frame waits \
          sleeping {:.1} ms (all threads); ranges of shaders that cannot store to buffers: \
          {:.0} steps {:.1} MB left out",
         c[C::RecordCalls as usize],
@@ -1326,6 +1331,7 @@ pub(crate) fn log(frames: f64) {
         ms(c[C::SparseUs as usize]),
         ms(c[C::GuardUs as usize]),
         mb(c[C::WholeBytes as usize]),
+        mb(c[C::WholeWouldKeep as usize]),
         c[C::PaceWaits as usize],
         ms(c[C::PaceUs as usize]),
         c[C::GpuWritesLeftOut as usize],

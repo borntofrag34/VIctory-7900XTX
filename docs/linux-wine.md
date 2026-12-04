@@ -3363,6 +3363,30 @@ Tests: `victory-shader` under Wine in the test prefix. At 44f5175a6, 319 tests: 
 
 Timing, 082cb1591 (before the xmem and mesh parts) against 6be4ef944, `play-1080p.sh`'s settings at 120 a second, runs `i61-*` of 2026-12-04 in order ABBA, two a side, read over seconds 140-240 (fps of the median frame). Boat save: 37.3 and 35.5 before, 37.4 and 36.2 after: no change (the cutscene's shots fall at other moments run to run). Free roam, the car park of `town-keys-still-awake.txt`: 43.9 and 44.3 before, 46.3 and 46.5 after (+2.3 fps, +5 %), the card 99 % busy on both; the after runs drew 6,800-6,900 draws a frame against 7,175-7,260, at the same framing (frames 4096 and 8192 of run 1 of each side look alike, and of run 2): the game draws less, not the same faster. Not found why; one guess, unchecked: occluders drawn by mesh programs had lost the triangles of lanes 32-63 before 6bbb6bca.
 
+### More ranges remembered as taken whole: `VICTORY_SHADOW_WHOLE` (issue #106, runs 762-765, drives 5-6, 2026-12-04)
+
+Host copies of title buffers (`shadow.rs`) refresh the 64 KiB end pages of a view unless the view
+is remembered as taken whole since its last change. The 2 slots of `CopyNotes::ranges` (the last
+and the longest) are kept, with their lock-free mirror, and next to them a `Whole` list of up to 16
+ranges (xmem PR #368, lucamzanon, 5b966716a and 8e1368c60): a range inside a newer one is dropped;
+past 16 the smallest goes (of equal sizes, the highest in memory). `ranged()` answers the later of
+the two rules. `VICTORY_SHADOW_WHOLE=0` keeps the 2 slots alone, and then counts, in the
+"recording per frame" line, the MB copied again that the 16 would have kept. Unit tests (4, run
+natively: the Wine test prefix hung on gamescope): never later than taken, sixteen views all
+known, inside a later one goes, past sixteen the same ones left out.
+
+Timing, `VICTORY_AB=10,VICTORY_SHADOW_WHOLE`, fitted on draws (`tools/ab-fit.py`), frame with the
+16 against without: town car park still (762, 763) -0.05 ms (se 0.15) and -0.04 (0.14); boat save
+(764, 765) +0.64 (0.72) and +0.10 (0.64). Copies avoided: 0.5-1 MB a frame in the car park,
+0.1-1.8 at the boat, about 1 % of the bytes copied. Driven in town by hand (Gapfels' save, 11.5
+min, 68 phases, ~30 fps, 6,000-13,000 draws): median +0.12 ms (se 0.64), mean -0.50 (0.87), 1.1 MB
+a frame avoided; a first drive of 2 min gave -0.73 (1.74). Neutral in fps (30 fps ± 0.6); in town
+each 1,000 draws cost ~1.5 ms a frame, not these copies. Boat picture checked by eye by Carlos.
+Merged under the rule for neutral changes, on by default.
+
+`VICTORY_KEYS_DRIVE=1` (`gameinput.rs`, off by default), for these drives: W and S also press the
+right and left triggers.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

@@ -29,15 +29,201 @@ struct CopyNotes {
     /// was last copied (0: never).
     pages: Vec<u64>,
     /// The last and longest ranges taken whole, and the asking after each.
-    /// These also describe copies of partial pages.
+    /// These also describe copies of partial pages. (Mirrored without a
+    /// lock in [`Shadow::ranged`].)
     ranges: [(usize, usize, u64); 2],
+    /// Up to [`WHOLE_MOST`] ranges taken whole, read with
+    /// `VICTORY_SHADOW_WHOLE` on (issue #106).
+    whole: Whole,
 }
 
 impl CopyNotes {
     /// The latest asking after which a range covering `[from, to)` was
     /// taken whole (0: none is known).
     fn ranged(&self, from: usize, to: usize) -> u64 {
+        let two = self.ranged_two(from, to);
+        if whole_on() { two.max(self.whole.after(from, to)) } else { two }
+    }
+
+    /// [`CopyNotes::ranged`] from the last and the longest range alone.
+    fn ranged_two(&self, from: usize, to: usize) -> u64 {
         self.ranges.iter().filter(|r| r.0 <= from && to <= r.1).map(|r| r.2).max().unwrap_or(0)
+    }
+}
+
+/// Whether a refresh trusts every range a copy remembers as taken whole
+/// ([`Whole`]), not only the last and the longest (`VICTORY_SHADOW_WHOLE=0`:
+/// those two, as before; A/B-able). The ranges are noted either way.
+fn whole_on() -> bool {
+    crate::toggled!("VICTORY_SHADOW_WHOLE")
+}
+
+/// How many ranges taken whole a copy remembers ([`Whole`]).
+const WHOLE_MOST: usize = 16;
+
+/// Ranges of title memory a copy took whole, each with the asking after
+/// which it was, in order of their start ([`Shadow::copy_stale`]).
+///
+/// A buffer is read through several views (its vertex, index and constant
+/// data), each refreshed every frame, and the two ends of a view lie in
+/// pages (64 KiB) that no whole page of the view holds: they are copied
+/// again at every refresh unless the view is remembered as taken whole. The
+/// last and the longest range hold a buffer read through two views; read
+/// through three or more, every view but the longest copied its two ends
+/// again at each refresh. (lobomfz/VIctory-xmem PR #368, lucamzanon's
+/// 5b966716; issue #106.)
+///
+/// A range lies inside another, or over its end, and both are kept: what
+/// lies around the smaller is still known as of the earlier asking. Only
+/// what lies inside one taken later is dropped, as that says all it said
+/// and more. Past sixteen the smallest goes, of one size the one highest in
+/// memory, so that with more views of a size than go round the same ones
+/// are left out every frame, not each in turn.
+#[derive(Default)]
+struct Whole {
+    /// (from, to, asking), the first `len` in use, in order of `from`.
+    ranges: [(usize, usize, u64); WHOLE_MOST],
+    len: usize,
+}
+
+impl Whole {
+    /// The latest asking after which a range holding `[from, to)` was taken
+    /// whole (0: none is known).
+    fn after(&self, from: usize, to: usize) -> u64 {
+        self.ranges[..self.len]
+            .iter()
+            .take_while(|&&(a, _, _)| a <= from)
+            .filter(|&&(_, b, _)| to <= b)
+            .map(|&(_, _, at)| at)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `[from, to)` was taken whole as of asking `now`.
+    fn insert(&mut self, from: usize, to: usize, now: u64) {
+        let mut out = [(0, 0, 0); WHOLE_MOST + 1];
+        let mut len = 0;
+        let mut placed = false;
+        for &(a, b, was) in &self.ranges[..self.len] {
+            if !placed && a > from {
+                out[len] = (from, to, now);
+                len += 1;
+                placed = true;
+            }
+            // Inside the new one, and older: it says nothing more.
+            if from <= a && b <= to && was <= now {
+                continue;
+            }
+            out[len] = (a, b, was);
+            len += 1;
+        }
+        if !placed {
+            out[len] = (from, to, now);
+            len += 1;
+        }
+        while len > WHOLE_MOST {
+            let least = (0..len).min_by_key(|&i| (out[i].1 - out[i].0, std::cmp::Reverse(out[i].0))).unwrap_or(0);
+            out.copy_within(least + 1..len, least);
+            len -= 1;
+        }
+        self.ranges[..len].copy_from_slice(&out[..len]);
+        self.len = len;
+    }
+}
+
+#[cfg(test)]
+mod whole_tests {
+    use super::{WHOLE_MOST, Whole};
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as usize % n
+        }
+    }
+
+    fn well_formed(whole: &Whole) {
+        let ranges = &whole.ranges[..whole.len];
+        assert!(ranges.windows(2).all(|w| w[0].0 <= w[1].0));
+        assert!(ranges.iter().all(|&(a, b, _)| a < b));
+    }
+
+    /// Never later than the truth: a range is known as taken at most as of
+    /// the latest asking that took all of it.
+    #[test]
+    fn never_later_than_taken() {
+        for seed in 1..20u64 {
+            let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let mut whole = Whole::default();
+            let mut taken: Vec<(usize, usize, u64)> = Vec::new();
+            for asking in 1..=600u64 {
+                let a = random.below(5000);
+                let b = a + 1 + random.below(5000 - a);
+                whole.insert(a, b, asking);
+                taken.push((a, b, asking));
+                assert!(whole.len <= WHOLE_MOST);
+                well_formed(&whole);
+                for _ in 0..8 {
+                    let q = random.below(5000);
+                    let r = q + 1 + random.below(5000 - q);
+                    let truth = taken.iter().filter(|&&(a, b, _)| a <= q && r <= b).map(|t| t.2).max().unwrap_or(0);
+                    assert!(whole.after(q, r) <= truth, "seed {seed}, asking {asking}: {q}..{r}");
+                }
+            }
+        }
+    }
+
+    /// Up to sixteen views of a buffer, refreshed in turn, are all known as
+    /// of their last refresh (the two ranges before held two of them).
+    #[test]
+    fn sixteen_views_are_all_known() {
+        let mut whole = Whole::default();
+        let views: Vec<(usize, usize)> = (0..WHOLE_MOST).map(|i| (i * 1000 + 17, i * 1000 + 900 + i)).collect();
+        for frame in 1..=5u64 {
+            for (i, &(a, b)) in views.iter().enumerate() {
+                whole.insert(a, b, frame * 100 + i as u64);
+            }
+            for (i, &(a, b)) in views.iter().enumerate() {
+                assert_eq!(whole.after(a, b), frame * 100 + i as u64);
+            }
+        }
+    }
+
+    /// Views inside a longer range taken later go; nested views taken later
+    /// stay beside it.
+    #[test]
+    fn inside_a_later_one_goes() {
+        let mut whole = Whole::default();
+        whole.insert(100, 200, 1);
+        whole.insert(300, 400, 2);
+        whole.insert(0, 1000, 3);
+        assert_eq!(whole.len, 1);
+        whole.insert(150, 160, 4);
+        assert_eq!(whole.len, 2);
+        assert_eq!(whole.after(150, 160), 4);
+        assert_eq!(whole.after(100, 200), 3);
+        assert_eq!(whole.after(0, 1000), 3);
+        assert_eq!(whole.after(0, 1001), 0);
+    }
+
+    /// Past sixteen, of views of one size the highest go, every time.
+    #[test]
+    fn past_sixteen_the_same_ones_are_left_out() {
+        let mut whole = Whole::default();
+        let n = WHOLE_MOST + 4;
+        for frame in 1..=3u64 {
+            for i in 0..n {
+                whole.insert(i * 100, i * 100 + 50, frame * 1000 + i as u64);
+            }
+            well_formed(&whole);
+            for i in 0..WHOLE_MOST - 4 {
+                assert_eq!(whole.after(i * 100, i * 100 + 50), frame * 1000 + i as u64, "frame {frame}, view {i}");
+            }
+        }
     }
 }
 
@@ -3568,7 +3754,11 @@ impl Shadow {
             gpu,
             start,
             len,
-            copied: Mutex::new(CopyNotes { pages: vec![0; pages as usize], ranges: Default::default() }),
+            copied: Mutex::new(CopyNotes {
+                pages: vec![0; pages as usize],
+                ranges: Default::default(),
+                whole: Whole::default(),
+            }),
             ranged_seq: std::sync::atomic::AtomicU32::new(0),
             ranged: [
                 (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), AtomicU64::new(0)),
@@ -4608,6 +4798,13 @@ impl Shadow {
         // copies, every frame. A range that was taken whole, and not written
         // since, is as it was.
         let ranged = if crate::watch::light() { copied.ranged(from, to) } else { 0 };
+        // With `VICTORY_SHADOW_WHOLE=0`: what every range noted as taken
+        // whole would say, to count the bytes copied again that it would
+        // have kept (issue #106).
+        #[cfg(feature = "diagnostics")]
+        let would = if crate::watch::light() && !whole_on() { copied.whole.after(from, to) } else { 0 };
+        #[cfg(feature = "diagnostics")]
+        let mut kept = 0usize;
         let (mut runs, mut run) = (Vec::new(), None::<(usize, bool)>);
         // Pages taken before and written since: in the order of their runs.
         let mut again_at: Vec<(usize, u64)> = Vec::new();
@@ -4632,6 +4829,10 @@ impl Shadow {
                 let taken = (*at).max(ranged);
                 if write <= taken {
                     continue;
+                }
+                #[cfg(feature = "diagnostics")]
+                if would > 0 && write <= (*at).max(would) {
+                    kept += ((page + 1) * PAGE).min(to) - (page * PAGE).max(from);
                 }
                 if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
                     *at = now;
@@ -4664,6 +4865,10 @@ impl Shadow {
             let at = &mut copied.pages[page - base];
             let taken = (*at).max(ranged);
             if taken == 0 || write > taken {
+                #[cfg(feature = "diagnostics")]
+                if would > 0 && write <= (*at).max(would) {
+                    kept += ((page + 1) * PAGE).min(to) - (page * PAGE).max(from);
+                }
                 // A page only partly in the range is copied in part: it
                 // stays stale for the rest.
                 let (start, end) = (self.start as usize, (self.start + self.len) as usize);
@@ -4692,8 +4897,13 @@ impl Shadow {
         }
         let runs = by_parts(runs, &again_at, &crate::watch::parts_written(&again_at));
         let bytes = self.take_all(runs);
+        #[cfg(feature = "diagnostics")]
+        if kept > 0 {
+            crate::copystat::add(crate::copystat::C::WholeWouldKeep, kept as u64);
+        }
         if crate::watch::light() {
             // All of the range is in the copy as of this asking.
+            copied.whole.insert(from, to, now);
             let ranged = &mut copied.ranges;
             ranged[0] = (from, to, now);
             if to - from >= ranged[1].1 - ranged[1].0 {
