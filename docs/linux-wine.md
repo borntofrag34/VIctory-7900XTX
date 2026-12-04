@@ -3334,6 +3334,33 @@ the card in the 30 runs.
   7,245 / 7,179 a frame. Within the ~2 % between runs: neutral. Same picture (frame 8192).
   No `0x80000003` in either run. Merged under the rule for neutral changes.
 
+### The translator's fixes from the forks, counted (issue #61, 2026-12-04)
+
+Step 0: the 195 refusals over `shaders.rpf` are all `GS_VoxelizeGeneric` ("a container without a vertex, pixel, compute or mesh program"), as before, so the work went to wrong translations. Baseline 57571b997: 25,694 translated, 195 refused. The fixes come from DexNom/VIctory (its PR heads 208, 211, 216, 227, from the local mirror: GitHub blocks the repo since the DMCA of 2026-12-01) and from VIctory-NVIDIA's open pull requests (its mirror too). Counted one at a time, each on top of the last kept one; "changed" is the number of programs whose text changes against the cache of the step before (same translator version).
+
+| commit | what | refused | changed |
+|---|---|---|---|
+| 9b974393f | DexNom #227: LDS past the program's allocation reads 0, drops writes | 195 | 490 |
+| c01e3f70f | DexNom #216: v_cndmask takes uniform and constant masks (its pixel DPP8 test dropped) | 195 | 0 |
+| 97032fdad | DexNom #211: a lane mask a skipped compare region leaves 0 | 195 | 0 |
+| 52ec167a1 | NV #2678: no double rounding in float-to-integer | 195 | 0 |
+| 3ccfb92ba | NV #2484: centroid reads with evalCentroid (adds one refusal path, unused here) | 195 | 0 |
+| 91369b202 | NV #3759: VCCZ from the scalar VCC at the guest wave width (adds one path, unused here) | 195 | 0 |
+| f3892a3fd | NV #1972: s_lshl<n>_add sets SCC to its carry (code only) | 195 | 0 |
+| 09c647224 | NV #2365: v_mov and v_cndmask abs/neg bitwise (code only) | 195 | 14,427 |
+| 33e6a83eb | NV #2462: v_cmp_class source modifiers bitwise (code only) | 195 | 507 |
+| 140dd2954 | NV #1421: SCC on signed add and subtract (merged upstream) | 195 | 7 |
+| f9b6c104a | NV #1285: byte and halfword CBV loads at their byte addresses (merged upstream, code only) | 195 | 0 |
+| 44f5175a6 | TRANSLATOR_VERSION 0x4c00_0009, test fixes | 195 | - |
+
+Already in linux-wine, not ported: DexNom #208 (a first interpolation half, `io.rs` `first_halves`, 15cc76c39 and 81a8e2e31 do it), DexNom 47810889 (a branch to the next instruction is one edge, `ir.rs` with its own test), DexNom a96cf87f (normalised buffer codes, `norm_quotient`, 9a6c829d6). Not ported: VIctory-NVIDIA #6bbb6bca (mesh groups in whole waves: it needs `every_thread_blocks`, `meet_refuse`, `end_exit` and `exit_caps` of the wave-meet code, which this tree does not have in that form; mesh-only, no refusal on the title); #2018 (a test only, for a probe `v_cvt_f32_u32_rounds_once_on_warp` that this tree lacks); xmem fe13f182 (early depth for one program, keyed by its blake3: needs `EARLY_DEPTH_STENCIL` plumbing that this tree lacks; one program only, left open).
+
+Pictures: nine recorded frames (`rec/`) replayed with the baseline exe (57571b997) and with the stack's (44f5175a6), `victory replay --image`, fresh caches, one loop. The baseline is not reproducible by itself: two replays of the same frame in town differ at 147 pixels by 2 levels or more, more in fast. The stack against the baseline: faces 1 pixel, pool 1-2, legacy under 1, fast and town a few hundred pixels in all (mean error 25-30 in 1/255 units, the baseline's own 5-55). In town, pixels differing by 2 levels or more: 18,997 against 3,502 for the baseline's own noise, the largest difference 17 of 255, mostly 1-3. A crop of the largest cell (a car park, a parked car) looks the same side by side. Judged sound: no structural change, the differences are the precision of the bitwise abs and neg.
+
+Tests: `victory-shader` under Wine in the test prefix, 319 tests: 318 pass; `stub_pipeline_is_created` fails on 57571b997 too (this runtime accepts a zero digest).
+
+Not measured: the frame time of the added selects and bitwise modifiers (no timing run was made for this issue).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
