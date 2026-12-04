@@ -301,6 +301,40 @@ opening cutscene, the same moments of it side by side (`VICTORY_CAPTURE_WORLD`):
   same moments have lit faces, people and street, brightness 17.7 -> 26.8. The heads that
   are missing in about every other run were missing before it, in the dark (next section).
 
+### FSR 4's own exposure (issue #107): not darker here, switches kept off
+
+lobomfz/VIctory-xmem PR #442 (TreXito, `d08a2f5`) found FSR 4 halving the shade on an RX 7800
+XT under Wine at 1440p (mean grey of a porch ceiling 21.9 without FSR, 10.3 with it, 22.0 with
+both switches below). Ported as two switches, **off by default**:
+
+- `VICTORY_FSR_AUTO_EXPOSURE=0`: the host upscaler is made without its own exposure (creation
+  flag `0x20`; the title asks for `0x29`, the log then says `flags=0x9`).
+- `VICTORY_FSR_PRE_EXPOSURE=<x>`: the pre-exposure every dispatch tells the host, in place of
+  the title's 1 (the first dispatch logs `pre_exposure` and `flags`).
+
+Measured on 2026-12-04 with the play settings (1080p, `VICTORY_FSR_4K=native`), each setting
+captured at the same moments, mean grey (0-255) by numpy, the darkest 30 % of pixels as "shade":
+
+| Run | Scene | Setting | Mean | Shade |
+|---|---|---|---|---|
+| 775 | town by day (Gapfels save, frames 2048/4096/8192) | FSR 4.1.2 | 89.8 | 25.9 |
+| 776 | | + `AUTO_EXPOSURE=0` | 84.8 | 22.3 |
+| 777 | | + `PRE_EXPOSURE=0.25` too | 85.7 | 21.9 |
+| 778 | | without FSR 4 (`FIDELITYFX_DIR` unset) | 86.5 | 24.2 |
+| 779 | boat save, the interview at 98-100 s (~50 frames, bars cut) | FSR 4.1.2 | 31.6 | 2.1 |
+| 780 | | + `AUTO_EXPOSURE=0` | 31.3 | 2.1 |
+| 781 | | + `PRE_EXPOSURE=0.25` too | 31.5 | 2.0 |
+| 782 | | without FSR 4 | 30.8 | 2.3 |
+| 783 | | FSR 4.1.1, Proton's INT8 build | 30.9 | 2.0 |
+| 784 | | + `AUTO_EXPOSURE=0` | 30.6 | 2.0 |
+| 785 | | + `PRE_EXPOSURE=0.25` too | 30.5 | 2.0 |
+
+In town the standing view drifts between runs (a few points either way); the interview is the
+same shot, subtitle for subtitle, and its four settings cannot be told apart by eye. With render
+size equal to output size, neither AMD's 4.1.2 nor Proton's 4.1.1 darkens the shade here, so the
+switches change nothing we can see and stay off. Not tested: an upscaling mode (render smaller
+than output, as xmem's 1440p) and a night scene.
+
 ## People without a head, in about every other run
 
 **Found and put right on 2026-11-27 ("The cause", next); what follows it is the search as
