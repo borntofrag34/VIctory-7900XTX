@@ -4279,6 +4279,27 @@ impl<'a> Lower<'a> {
                 let v = inst.read(Reg::V(reg)).ok_or("an unread operand")?;
                 self.i32_of(v)
             }
+            // VCCZ is a scalar zero test, not the current lane's VCC bit.
+            Operand::Const(251) => {
+                let word = |l: &mut Self, code| {
+                    let v = inst.read(Reg::S(code)).ok_or("an unread VCC dword")?;
+                    // Do not turn a partial host ballot into a guest-wave zero test.
+                    if l.x.st.masks.contains_key(&v) || l.x.st.highs.contains_key(&v) {
+                        return Err(LANE_MASK);
+                    }
+                    l.i32_of(v)
+                };
+                let lo = word(self, crate::ir::VCC)?;
+                let bits = if self.x.native.wave64 {
+                    let hi = word(self, crate::ir::VCC + 1)?;
+                    self.s.m.bin(self.cur, Bin::Or, lo, hi)
+                } else {
+                    lo
+                };
+                let zero = self.s.m.i32(0);
+                let empty = self.s.m.cmp(self.cur, pred::EQ, bits, zero);
+                Ok(self.s.m.cast(self.cur, Cast::ZExt, empty, self.s.t.i32))
+            }
             // src_scc: SCC as 0 or 1 (VIctory upstream 0b35b7f, as the dot
             // products and packed multiply-adds below).
             Operand::Const(253) => {
