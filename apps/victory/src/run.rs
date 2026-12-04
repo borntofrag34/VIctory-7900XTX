@@ -18,6 +18,24 @@ const SKIP_CPU_CHECK_ENV: &str = "VICTORY_SKIP_CPU_CHECK";
 /// a guard fault each (after TrustNo1-Coder/Darner 5f72767b, `DARNER_WRITE_SITES`).
 const RETAIL_FLAG_STORES: [usize; 2] = [0x4e9_d2ae, 0x4e9_d821];
 
+/// The retail build's graphics heap, for `VICTORY_HEAP_TWIN=1` (off by
+/// default; `victory-gpu`'s `heap_twin`): one 32-bit reservation of `total`
+/// bytes with allocation type `kind`, later split into five parts whose first
+/// two (10 MB and 1 MB, `prefix` bytes) keep their treatment and whose last
+/// three (the transient pool, the per-frame arenas and the constant heaps the
+/// card reads) get the twin in the card's memory (after TrustNo1-Coder/Darner
+/// `ea36ba94`). Seen in every run: 185 MB at flags 7, the title buffer port 1
+/// places at its start + 11 MB.
+const RETAIL_GRAPHICS_HEAP: GraphicsHeap = GraphicsHeap { total: 0xb90_0000, prefix: 0xb0_0000, kind: 0x4_2000 };
+
+/// How a build asks for its graphics heap ([`RETAIL_GRAPHICS_HEAP`]).
+#[derive(Debug, Clone, Copy)]
+struct GraphicsHeap {
+    total: usize,
+    prefix: usize,
+    kind: u32,
+}
+
 #[cfg(any(windows, test))]
 fn skip_cpu_check(value: Option<&str>) -> bool {
     value == Some("1")
@@ -217,6 +235,13 @@ pub fn run(
         let known: &[usize] = if retail { &RETAIL_FLAG_STORES } else { &[] };
         // SAFETY: as above.
         unsafe { victory_loader::write_sites::apply_asked(&image_name, image.base(), size, known) };
+    }
+    // The retail build's graphics heap, for `VICTORY_HEAP_TWIN=1` (off by
+    // default): with the switch off, or for another build, nothing changes.
+    #[cfg(windows)]
+    if execute && retail {
+        let heap = RETAIL_GRAPHICS_HEAP;
+        victory_hle::heap_twin_layout(heap.total, heap.prefix, heap.kind);
     }
     // Renderer port #2 (VICTORY_PORT_DESCRIPTORS=1): the title's stores of
     // descriptor records tell the layer their slots.
@@ -658,6 +683,20 @@ mod tests {
         #[cfg(not(target_arch = "x86_64"))]
         let expected_ok = true;
         assert_eq!(super::check_cpu_features().is_ok(), expected_ok);
+    }
+}
+
+#[cfg(test)]
+mod heap_tests {
+    use super::RETAIL_GRAPHICS_HEAP;
+
+    #[test]
+    fn the_retail_heap_is_whole_pages_below_4_gib_with_a_twin_part() {
+        let heap = RETAIL_GRAPHICS_HEAP;
+        assert!(heap.prefix < heap.total && heap.total <= u32::MAX as usize, "{heap:?}");
+        assert!(heap.total.is_multiple_of(64 << 10) && heap.prefix.is_multiple_of(64 << 10), "{heap:?}");
+        // The 174 MB that port 1 places (run i106-drive6: 182,452,224 bytes).
+        assert_eq!(heap.total - heap.prefix, 182_452_224);
     }
 }
 

@@ -2077,6 +2077,24 @@ pub(crate) fn journal_reader() -> JournalReader {
     JournalReader(journal())
 }
 
+/// [`writes`] of write-watched memory, only the pages found written after
+/// asking `after` (the graphics heap's twin, `crate::heap_twin`).
+pub(crate) fn writes_after(start: usize, end: usize, after: u64) -> Option<(u64, Vec<(usize, u64)>)> {
+    writes(start, end, false).map(|(now, pages)| (now, newer(pages, after)))
+}
+
+/// The pages of `pages` found written after asking `after`.
+fn newer(mut pages: Vec<(usize, u64)>, after: u64) -> Vec<(usize, u64)> {
+    pages.retain(|&(_, w)| w > after);
+    pages
+}
+
+/// Whether the kernel watches the writes of `[start, end)` (asked once: what
+/// was written there so far is noted in the journal).
+pub(crate) fn can_track(start: usize, end: usize) -> bool {
+    writes(start, end, false).is_some()
+}
+
 impl JournalReader {
     /// Checks whether every page of `[start, end)` is covered by the write-watch
     /// bits or ahead asking and has no note newer than `floor` (`floor > 0`).
@@ -5806,6 +5824,14 @@ mod clean_all_tests {
 #[cfg(test)]
 mod parts_tests {
     use super::*;
+
+    #[test]
+    fn the_twin_takes_only_pages_written_after_its_asking() {
+        let pages = vec![(3, 5), (4, 7), (9, 6), (12, 7)];
+        assert_eq!(newer(pages.clone(), 6), vec![(4, 7), (12, 7)]);
+        assert_eq!(newer(pages.clone(), 0), pages);
+        assert!(newer(pages, 7).is_empty());
+    }
 
     #[test]
     fn ranges_asked_ahead_hold_what_lies_in_one_of_them() {

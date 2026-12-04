@@ -93,6 +93,70 @@ fn address_range(flags: u64) -> (usize, usize) {
     (1 << 32, (1 << bits.min(TITLE_TOP_BITS as u64)) - 1)
 }
 
+/// `VICTORY_HEAP_TWIN=1` with the build's heap known
+/// (`victory_gpu::heap_twin_wanted`): the title's graphics heap (one 32-bit
+/// reservation of 64 KiB pages, later split into five parts, each given
+/// physical pages) is plain private memory below 4 GiB that the kernel
+/// watches for writes, committed at once. The title's splits, joins and page
+/// mappings in it are answered without doing anything, and the physical
+/// pages it gives for it stay unused (`victory-gpu`'s `heap_twin` names the
+/// risks). Without the switch nothing here runs and the heap is reserved as
+/// always. (After TrustNo1-Coder/Darner `ea36ba94`.)
+///
+/// The heap's range, `[start, end)` (end 0: none).
+static PRIVATE_HEAP: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// Whether `[at, at + len)` lies in the private heap ([`PRIVATE_HEAP`]).
+fn in_private_heap(at: usize, len: usize) -> bool {
+    in_range(PRIVATE_HEAP[0].load(Ordering::Relaxed), PRIVATE_HEAP[1].load(Ordering::Relaxed), at, len)
+}
+
+/// Whether `[at, at + len)` lies in `[start, end)` (end 0: nothing does).
+fn in_range(start: usize, end: usize, at: usize, len: usize) -> bool {
+    end != 0 && at >= start && at.checked_add(len).is_some_and(|e| e <= end)
+}
+
+/// Whether a reservation the title asks for is its graphics heap, made
+/// private with the twin (`twin`: the heap's kind and size, when asked for).
+fn is_twin_heap(base: *mut c_void, flags: u64, kind: u32, size: usize, twin: Option<(u32, usize)>) -> bool {
+    base.is_null() && flags & ADDRESS_32BIT != 0 && twin == Some((kind, size))
+}
+
+/// [`PRIVATE_HEAP`]: the heap, `size` bytes below 4 GiB (`None`: refused,
+/// the heap is reserved as always).
+fn private_heap(size: usize) -> Option<usize> {
+    let at = watched_below_4g(size);
+    if at == 0 {
+        tracing::warn!(size, error = %std::io::Error::last_os_error(), "the title's graphics heap as private memory refused: reserved as always (VICTORY_HEAP_TWIN)");
+        return None;
+    }
+    PRIVATE_HEAP[0].store(at, Ordering::Relaxed);
+    PRIVATE_HEAP[1].store(at + size, Ordering::Relaxed);
+    victory_gpu::title_memory_allocated(at, size);
+    victory_gpu::title_heap_private(at, size);
+    tracing::info!(at = format_args!("{at:#x}"), mb = size >> 20, "the title's graphics heap is private memory the kernel watches for writes (VICTORY_HEAP_TWIN)");
+    Some(at)
+}
+
+/// `size` bytes of private memory below 4 GiB, committed, read-write and
+/// watched for writes (0: refused).
+fn watched_below_4g(size: usize) -> usize {
+    let mut requirements = MEM_ADDRESS_REQUIREMENTS {
+        LowestStartingAddress: 0x1_0000 as *mut c_void,
+        HighestEndingAddress: u32::MAX as usize as *mut c_void,
+        Alignment: 0,
+    };
+    let mut parameter = MEM_EXTENDED_PARAMETER::default();
+    parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
+    parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+    // SAFETY: a new allocation; the parameter points at `requirements`,
+    // which outlives the call.
+    let at = unsafe {
+        VirtualAlloc2(GetCurrentProcess(), std::ptr::null(), size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE, &mut parameter, 1)
+    };
+    at as usize
+}
+
 pub extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -100,6 +164,18 @@ pub extern "system" fn XMemVirtualAlloc(
     flags: u64,
     protect: u32,
 ) -> *mut c_void {
+    // The title's graphics heap as private memory ([`private_heap`]; only
+    // with `VICTORY_HEAP_TWIN=1` and the build's heap known).
+    if is_twin_heap(base, flags, kind, size, victory_gpu::heap_twin_wanted())
+        && let Some(at) = private_heap(size)
+    {
+        note_protection(protect, kind, flags, at, size);
+        return at as *mut c_void;
+    }
+    // One of its parts made: already there.
+    if !base.is_null() && in_private_heap(base as usize, size) {
+        return base;
+    }
     let (lowest, highest) = address_range(flags);
     let mut requirements = MEM_ADDRESS_REQUIREMENTS {
         LowestStartingAddress: lowest as *mut c_void,
@@ -1567,6 +1643,11 @@ pub extern "system" fn XMemMapPhysicalPages(
     pages: *const usize,
 ) -> *mut c_void {
     let base = address as usize;
+    // In the private graphics heap ([`private_heap`]): its memory stays, the
+    // physical pages the title gives for it stay unused.
+    if in_private_heap(base, n * PAGE) {
+        return address;
+    }
     // Read before any lock is taken: a fault in title memory may wait for
     // the mapping call that holds them.
     // SAFETY: the title passes `n` page numbers, or null.
@@ -1629,6 +1710,14 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 ) -> BOOL {
     if addresses.is_null() {
         return 0;
+    }
+    // All in the private graphics heap ([`private_heap`]): nothing to map.
+    if PRIVATE_HEAP[1].load(Ordering::Relaxed) != 0 {
+        // SAFETY: the title passes `n` addresses.
+        let all = (0..n).all(|i| in_private_heap(unsafe { *addresses.add(i) } as usize, PAGE));
+        if all {
+            return 1;
+        }
     }
     lift_thread();
     if side_by_side() > 1 && n > 1 {
@@ -2479,6 +2568,11 @@ fn free_in_space(at: usize, size: usize, kind: u32) -> Option<bool> {
 /// first: the address may be other memory's the moment it is free.
 extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
     const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
+    // The title splitting or joining its graphics heap where it is private
+    // memory ([`private_heap`]): nothing to split.
+    if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) != 0 && in_private_heap(address as usize, size) {
+        return 1;
+    }
     if let Some(done) = free_in_space(address as usize, size, kind) {
         return done.into();
     }
@@ -2516,6 +2610,58 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_known_heap_is_made_private() {
+        let twin = Some((0x4_2000, 0xb90_0000));
+        let null = std::ptr::null_mut();
+        assert!(is_twin_heap(null, 7, 0x4_2000, 0xb90_0000, twin));
+        // Not 32-bit, another size or kind, an address given, or not asked.
+        assert!(!is_twin_heap(null, 3, 0x4_2000, 0xb90_0000, twin));
+        assert!(!is_twin_heap(null, 7, 0x4_2000, 0xb80_0000, twin));
+        assert!(!is_twin_heap(null, 7, 0x2000, 0xb90_0000, twin));
+        assert!(!is_twin_heap(0x3431_0000 as *mut c_void, 7, 0x4_2000, 0xb90_0000, twin));
+        assert!(!is_twin_heap(null, 7, 0x4_2000, 0xb90_0000, None));
+        // Nothing lies in a heap that is not made.
+        assert!(!in_private_heap(0x3431_0000, 1));
+        assert!(in_range(0x1000, 0x3000, 0x2000, 0x1000));
+        assert!(!in_range(0x1000, 0x3000, 0x2000, 0x1001));
+        assert!(!in_range(0x1000, 0x3000, 0xfff, 1));
+        assert!(!in_range(0x1000, usize::MAX, usize::MAX - 1, 4));
+    }
+
+    /// The twin's heap under the host (Wine or Windows): below 4 GiB, and
+    /// the kernel tells which 4 KiB pages were written since it was asked.
+    #[test]
+    fn the_private_heap_is_watched_below_4_gib() {
+        use windows_sys::Win32::System::Memory::GetWriteWatch;
+        const RESET: u32 = 1;
+        let size = 4 << 20;
+        let at = watched_below_4g(size);
+        assert_ne!(at, 0, "refused: {}", std::io::Error::last_os_error());
+        assert!(at + size <= 1 << 32, "{at:#x}");
+        let ask = |found: &mut Vec<usize>| {
+            found.resize(1024, 0);
+            let (mut count, mut granularity) = (found.len(), 0u32);
+            // SAFETY: the answer buffer holds `count` entries.
+            let failed = unsafe { GetWriteWatch(RESET, at as *const c_void, size, found.as_mut_ptr().cast(), &mut count, &mut granularity) };
+            assert_eq!(failed, 0);
+            found.truncate(count);
+        };
+        let mut found = Vec::new();
+        ask(&mut found);
+        // SAFETY: committed read-write memory of ours.
+        unsafe {
+            *((at + 0x1_0010) as *mut u32) = 7;
+            *((at + 0x30_0000) as *mut u8) = 1;
+        }
+        ask(&mut found);
+        assert_eq!(found, vec![at + 0x1_0000, at + 0x30_0000]);
+        ask(&mut found);
+        assert!(found.is_empty());
+        // SAFETY: ours, released whole.
+        assert_ne!(unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) }, 0);
+    }
 
     fn query(address: *const c_void) -> BasicInformation {
         // SAFETY: plain data; zero is a valid value.

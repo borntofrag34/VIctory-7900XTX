@@ -32,6 +32,10 @@ pub use victory_gpu::pipeline::known as known_pipelines;
 /// Renderer port #2's switch and marks, for the launcher.
 #[cfg(windows)]
 pub use victory_gpu::port_descriptors;
+/// The build's graphics heap for `VICTORY_HEAP_TWIN` (off by default; `xmem`
+/// and `victory-gpu`'s `heap_twin`).
+#[cfg(windows)]
+pub use victory_gpu::heap_twin_layout;
 
 use victory_loader::{ImportResolver, Provenance, Resolution};
 use victory_pe::ImportSymbol;
