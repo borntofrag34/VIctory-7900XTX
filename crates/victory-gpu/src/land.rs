@@ -237,7 +237,8 @@ impl Pool {
         }));
         for i in 1..threads {
             // (A helper that is not there is only missed.)
-            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
+            // (Title write faults' exception frames land on these stacks too.)
+            let _ = std::thread::Builder::new().name(format!("{name}-{i}")).stack_size(16 << 20).spawn(move || {
                 if name == "victory-land" {
                     crate::cores::keep_helper_on_fast_cores(name);
                 } else {
