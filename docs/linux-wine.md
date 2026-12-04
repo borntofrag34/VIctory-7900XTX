@@ -3570,6 +3570,31 @@ failure in three runs at `24fd01309`, six passes of six with these commits). Bra
 measured costs (`i55-held`, `i96-bfe-held`, `i104-heap-twin-held`) and pull request 100's
 `i60-late-fence` are kept as tags `archive/<name>`.
 
+### A car's paint light and dark by turns after a load: `VICTORY_AMBIENT_SPECULAR_BOUND_ALONE` (issue #108, 2026-12-04)
+
+In Gapfels' save, the dark pickup on the car park (TAPXR on the tailgate) went light and dark from one frame to
+the next for a few seconds after the player was first seen. Runs 807-830 (the save at the start, filmed with
+`tools/film-park.sh`, watched by Carlos):
+
+- Steady with `VICTORY_AMBIENT_SPECULAR=0` (809, 814, 815), with `=20,1` (822: the title's value kept almost
+  everywhere) and with `VICTORY_AMBIENT_SPECULAR_BOUND=0` (827, 828).
+- Flickering with every other form of the reflections' stand-in: no direction (`DIR=0`), a wider normal, buffers
+  of its own, the alpha layer off, the estimate 2, 3, 8 and 20 times as bright, the sky kept (`1,1`, `1,0.5`),
+  and the title's value kept for 3 or 6 s.
+- The stand-in's line says why. In the 10 s when the player appears, 115 to 144 of about 520 dispatches of
+  `CS_RayMiss` have no depth among their tables (0 before and after). `without_depth` gave those the light
+  around, the same everywhere, while the others got the estimate along the reflected direction.
+
+`VICTORY_AMBIENT_SPECULAR_BOUND_ALONE` (on; `=0` as before; A/B-able) leaves a dispatch without a depth as
+the title had it when one with a depth was followed in the last half second. Where no dispatch has a depth (the
+boat mission's rooms) it stands in as before: run 830, 800 to 1,140 every 10 s, none left. Run 829 (the car park,
+`play-1080p.sh`'s line): 101 still stood in (a stretch with no dispatch with a depth), 28 left; Carlos: the
+paint changed colour once, no flicker. The line gives the count left.
+
+The trees in the background on the left also dropped out for one frame in these runs, not often (run 809,
+69.9 s of its film: the whole tree and the palms gone, the buildings there). Not this cause: still open
+in #108 (`VICTORY_THIN=0`, `VICTORY_PORT_CONSTANTS=0` were too short to say).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

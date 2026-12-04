@@ -973,6 +973,42 @@ pub(crate) struct Views {
     pub(crate) depth_size: [u32; 2],
 }
 
+/// `VICTORY_AMBIENT_SPECULAR_BOUND_ALONE` (on unless `0`; `0`: as before):
+/// [`without_depth`] stands in only where no dispatch of the miss program
+/// with a depth ran in the last half second. Where both come in the same
+/// frames (the first seconds after a load: about a quarter of the
+/// dispatches have no depth, at random), the light around without a
+/// direction on some frames and the estimate along the reflected direction
+/// on the others made a car's paint go light and dark by turns (issue #108,
+/// runs 807-828; with `VICTORY_AMBIENT_SPECULAR_BOUND=0` steady). Where no
+/// dispatch has a depth (the boat mission's rooms: 900 to 1,450 every 10 s,
+/// none with one) it stands in as before. Under `VICTORY_AB` naming it, on
+/// in the phases that have it on.
+pub(crate) fn bound_alone() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_AMBIENT_SPECULAR_BOUND_ALONE") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_AMBIENT_SPECULAR_BOUND_ALONE").is_none_or(|v| v != "0"))
+}
+
+/// Milliseconds since the first call, for [`DEPTH_RAN_MS`].
+fn clock_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// [`clock_ms`] when a dispatch of the miss program with a depth was last
+/// followed ([`after`]); 0: never.
+static DEPTH_RAN_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether one was followed in the last half second ([`bound_alone`]).
+fn depth_ran_lately() -> bool {
+    let at = DEPTH_RAN_MS.load(AtomicOrdering::Relaxed);
+    at != 0 && clock_ms().saturating_sub(at) < 500
+}
+
 /// For the line every ten seconds: what the stand-in for reflections did.
 struct Said {
     /// Dispatches of the miss program it followed, frames they were in,
@@ -982,8 +1018,11 @@ struct Said {
     frames: AtomicU64,
     water: AtomicU64,
     not_ready: AtomicU64,
-    /// Those followed without a depth ([`without_depth`]).
+    /// Those followed without a depth ([`without_depth`]), and those without
+    /// one left as they were for the depth's dispatches around them
+    /// ([`bound_alone`]).
     bound: AtomicU64,
+    beside: AtomicU64,
     last_frame: AtomicU64,
     /// Bit 0 opaque surfaces, 1 alpha, 2 water, 3 others.
     layers: AtomicU64,
@@ -995,6 +1034,7 @@ static SAID_MISS: Said = Said {
     water: AtomicU64::new(0),
     not_ready: AtomicU64::new(0),
     bound: AtomicU64::new(0),
+    beside: AtomicU64::new(0),
     last_frame: AtomicU64::new(u64::MAX),
     layers: AtomicU64::new(0),
 };
@@ -1007,6 +1047,9 @@ pub(crate) enum MissNote {
     NotReady,
     /// Followed without a depth ([`without_depth`]).
     Bound,
+    /// Without a depth, left as it was: dispatches with one ran lately
+    /// ([`bound_alone`]).
+    Beside,
 }
 
 /// Counts what came of a dispatch of the miss program; every ten seconds an
@@ -1035,6 +1078,9 @@ pub(crate) fn note_miss(note: MissNote) {
         MissNote::Bound => {
             s.bound.fetch_add(1, Relaxed);
         }
+        MissNote::Beside => {
+            s.beside.fetch_add(1, Relaxed);
+        }
     }
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -1059,7 +1105,9 @@ pub(crate) fn note_miss(note: MissNote) {
          {} frames, {} dispatches of CS_RayMiss followed (surfaces: {}), each by an estimate along \
          the reflected direction put in right after it (before CS_ResolveScreenSpace); {} of water or the alpha layer \
          and {} before a frame's light was kept left as the title had them; {} without a depth among their tables \
-         given the light around instead, whatever its direction (VICTORY_AMBIENT_SPECULAR_BOUND=1: now {})",
+         given the light around instead, whatever its direction (VICTORY_AMBIENT_SPECULAR_BOUND=1: now {}), \
+         {} without one left as the title had them, dispatches with one having run in the last half second \
+         (VICTORY_AMBIENT_SPECULAR_BOUND_ALONE: now {})",
         now.duration_since(since).as_secs_f32(),
         s.frames.swap(0, Relaxed),
         s.ran.swap(0, Relaxed),
@@ -1068,6 +1116,8 @@ pub(crate) fn note_miss(note: MissNote) {
         s.not_ready.swap(0, Relaxed),
         s.bound.swap(0, Relaxed),
         if bound_asked() { "on" } else { "off" },
+        s.beside.swap(0, Relaxed),
+        if bound_alone() { "on" } else { "off" },
     );
 }
 
@@ -1086,6 +1136,10 @@ pub(crate) fn without_depth(list: &HostList, views: &Views) -> bool {
         return false;
     };
     if !bound_asked() || !KEPT.load(Ordering::Relaxed) {
+        return false;
+    }
+    if bound_alone() && depth_ran_lately() {
+        note_miss(MissNote::Beside);
         return false;
     }
     let Some(pass) = pass() else {
@@ -1229,6 +1283,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.gather, 20, 45, 1);
                 GATHERED.store(true, Ordering::Relaxed);
                 run(&pass.reflect, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                DEPTH_RAN_MS.store(clock_ms(), Ordering::Relaxed);
             }
         }
     }
