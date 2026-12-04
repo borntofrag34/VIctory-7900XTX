@@ -3597,7 +3597,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         key[13] = 0;
     }
     let desc = &key;
-    let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // How many resources the filler alone would have added (a count for
     // the log: `placed_filler_twins`).
     if raw != key {
@@ -3622,6 +3622,25 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     if d.dimension == BUFFER {
         return None;
     }
+    // The resource is made outside the table's lock (`VICTORY_PLACED_UNLOCKED`,
+    // on; `=0`: under it, as before; A/B-able): the list threads look up
+    // textures in it all the time, and while one was made under it they all
+    // waited (lobomfz/VIctory-xmem PR 355, 4e6ec00a, OliWoly: ~40 % of the
+    // list calls of 5 ms or more waited for locks, this one the most). Those
+    // that make one take turns by `MAKING` and look again under it, so no
+    // texture is made twice.
+    static MAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let mut held = Some(map);
+    let _making = if crate::toggled!("VICTORY_PLACED_UNLOCKED") {
+        drop(held.take());
+        let making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&r) = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).get(&(address, *desc)) {
+            return Some(r as This);
+        }
+        Some(making)
+    } else {
+        None
+    };
     let mut out = std::ptr::null();
     let made = create_at_address(
         std::ptr::null(),
@@ -3635,6 +3654,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     if made != S_OK {
         return None;
     }
+    let mut map = held.unwrap_or_else(|| PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()));
     map.insert((address, *desc), out as usize);
     crate::texture::placed_in_host_written(address, desc);
     resource(out)
