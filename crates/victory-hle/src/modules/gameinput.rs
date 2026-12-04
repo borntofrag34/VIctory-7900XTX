@@ -115,6 +115,12 @@ trait Source: Send {
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
 }
 
+/// `VICTORY_KEYS_DRIVE=1` ([`fallback`]); off by default.
+fn drive_keys() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_KEYS_DRIVE").is_some_and(|v| v == "1"))
+}
+
 fn fallback(keys: &[KeyState]) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
@@ -128,8 +134,11 @@ fn fallback(keys: &[KeyState]) -> PadState {
             .iter()
             .filter(|(vk, _)| on(*vk) != 0.0)
             .fold(0, |all, (_, bit)| all | bit),
-        left_trigger: on(b'Z'),
-        right_trigger: on(b'C'),
+        // `VICTORY_KEYS_DRIVE=1`: W and S also press the right and left
+        // triggers, so that the keys that walk drive too (accelerate,
+        // brake and reverse); on foot they then also fire and aim.
+        left_trigger: if drive_keys() { f32::max(on(b'Z'), on(b'S')) } else { on(b'Z') },
+        right_trigger: if drive_keys() { f32::max(on(b'C'), on(b'W')) } else { on(b'C') },
         left_x: on(b'D') - on(b'A'),
         left_y: on(b'W') - on(b'S'),
         right_x: on(b'L') - on(b'J'),

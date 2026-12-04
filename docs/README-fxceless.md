@@ -280,6 +280,11 @@ title's window has focus:
 | F / H | stick clicks |
 | Esc, Tab | Menu, View |
 
+`VICTORY_KEYS_DRIVE=1` (off by default): W and S also press the right and left
+triggers, so the keys that walk also drive (accelerate, brake and reverse); on
+foot they then also fire and aim. Handy to drive by hand through a stream
+(Sunshine and Moonlight), where W arrives for an AZERTY Z.
+
 ## Commands
 
 ```
