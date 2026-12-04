@@ -1492,6 +1492,33 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
 /// that ends short of `out` passes: the title's chunks fill it exactly, and
 /// nothing says that is required.
 fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    let whole = libdeflate_on();
+    let started = std::time::Instant::now();
+    let done = if whole { inflate_whole(source, out) } else { inflate_rs(source, out) };
+    counted(whole, done.unwrap_or(0), started.elapsed());
+    done
+}
+
+/// Of the zlib streams inflated, by zlib-rs and by libdeflate: streams, bytes
+/// out, nanoseconds; logged at each 4,096th stream (`VICTORY_DSTORAGE_LIBDEFLATE`).
+static INFLATED: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
+
+fn counted(whole: bool, bytes: usize, took: std::time::Duration) {
+    let side = &INFLATED[usize::from(whole)];
+    side[1].fetch_add(bytes as u64, Ordering::Relaxed);
+    side[2].fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    let n = side[0].fetch_add(1, Ordering::Relaxed) + 1;
+    if (INFLATED[0][0].load(Ordering::Relaxed) + INFLATED[1][0].load(Ordering::Relaxed)).is_multiple_of(4096) {
+        let line = |s: &[AtomicU64; 3]| {
+            let (n, b, ns) = (s[0].load(Ordering::Relaxed), s[1].load(Ordering::Relaxed), s[2].load(Ordering::Relaxed));
+            format!("{n} streams, {} MB in {:.0} ms ({:.0} MB/s)", b >> 20, ns as f64 / 1e6, b as f64 / 1.048_576 / ns.max(1) as f64 * 1e3)
+        };
+        tracing::info!(last = n, "dstorage: zlib streams since the start: zlib-rs {}; libdeflate {}", line(&INFLATED[0]), line(&INFLATED[1]));
+    }
+}
+
+/// [`inflate`] by zlib-rs, a stream at a time.
+fn inflate_rs(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     thread_local! {
         static INFLATE: std::cell::RefCell<zlib_rs::Inflate> =
             std::cell::RefCell::new(zlib_rs::Inflate::new(true, 15));
@@ -1532,6 +1559,46 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
                 Err(INVALID_DATA)
             }
         }
+    })
+}
+
+/// `VICTORY_DSTORAGE_LIBDEFLATE=1` (off by default): zlib streams are inflated
+/// by libdeflate in one call into the whole destination instead of by zlib-rs.
+/// Every request knows its destination size, which is what libdeflate needs;
+/// zlib was 48 % of the workers' time in flight (kroeeee-eeee/RDNA-proton-line
+/// `560437d`, RX 7900 XT under Proton). Same results: a
+/// stream that ends short of `out` passes, one that does not fit fails.
+/// Diagnostics builds: `VICTORY_AB` can turn it while the title runs.
+fn libdeflate_on() -> bool {
+    #[cfg(all(windows, feature = "diagnostics"))]
+    if let Some(on) = victory_gpu::switched("VICTORY_DSTORAGE_LIBDEFLATE") {
+        return on;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = libdeflate_from(std::env::var("VICTORY_DSTORAGE_LIBDEFLATE").ok().as_deref());
+        if on {
+            tracing::info!("dstorage: zlib streams inflated by libdeflate (VICTORY_DSTORAGE_LIBDEFLATE)");
+        }
+        on
+    })
+}
+
+fn libdeflate_from(text: Option<&str>) -> bool {
+    text.is_some_and(|v| v.trim() == "1")
+}
+
+/// [`inflate`] by libdeflate (one decompressor per worker).
+fn inflate_whole(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    thread_local! {
+        static WHOLE: std::cell::RefCell<libdeflater::Decompressor> =
+            std::cell::RefCell::new(libdeflater::Decompressor::new());
+    }
+    WHOLE.with_borrow_mut(|d| {
+        d.zlib_decompress(source, out).map_err(|e| {
+            tracing::debug!(?e, "dstorage: zlib stream (libdeflate)");
+            INVALID_DATA
+        })
     })
 }
 
@@ -2784,5 +2851,69 @@ mod tests {
         assert_eq!(inflate(&bad_body, &mut out), Err(INVALID_DATA));
         assert_eq!(inflate(&packed, &mut out), Ok(plain.len()));
         assert_eq!(out, plain);
+    }
+
+    #[test]
+    fn libdeflate_inflates_as_zlib_rs_does() {
+        let plain = pattern(65_537);
+        let packed = compress_zlib(&plain);
+
+        // Exact fit.
+        let mut exact = vec![0u8; plain.len()];
+        assert_eq!(inflate_whole(&packed, &mut exact), Ok(plain.len()));
+        assert_eq!(exact, plain);
+
+        // Short stream into a larger buffer passes and returns bytes written;
+        // guard bytes outside the slice passed to `inflate` stay untouched.
+        let mut larger = vec![0xAA; plain.len() + 64];
+        assert_eq!(
+            inflate_whole(&packed, &mut larger[..plain.len() + 32]),
+            Ok(plain.len())
+        );
+        assert_eq!(&larger[..plain.len()], &plain[..]);
+        assert!(larger[plain.len() + 32..].iter().all(|&b| b == 0xAA));
+
+        // Empty valid stream passes for empty or non-empty destinations.
+        let empty = compress_zlib(&[]);
+        assert_eq!(inflate_whole(&empty, &mut []), Ok(0));
+        let mut scratch = [0x55u8; 4];
+        assert_eq!(inflate_whole(&empty, &mut scratch), Ok(0));
+
+        // Oversized stream (destination too small, including empty) fails.
+        let mut small = vec![0u8; plain.len() - 1];
+        assert_eq!(inflate_whole(&packed, &mut small), Err(INVALID_DATA));
+        assert_eq!(inflate_whole(&packed, &mut []), Err(INVALID_DATA));
+
+        // Truncated stream (missing trailer or payload bytes) fails.
+        let mut out = vec![0u8; plain.len()];
+        assert_eq!(
+            inflate_whole(&packed[..packed.len() - 1], &mut out),
+            Err(INVALID_DATA)
+        );
+        assert_eq!(
+            inflate_whole(&packed[..packed.len() / 2], &mut out),
+            Err(INVALID_DATA)
+        );
+        assert_eq!(inflate_whole(&[], &mut out), Err(INVALID_DATA));
+
+        // Corrupt Adler-32 trailer fails.
+        let mut bad_adler = packed.clone();
+        *bad_adler.last_mut().unwrap() ^= 1;
+        assert_eq!(inflate_whole(&bad_adler, &mut out), Err(INVALID_DATA));
+
+        // Corrupt header/payload fails, and subsequent valid inflate on the
+        // same thread still succeeds (verifies thread-local state reset).
+        let mut bad_body = packed.clone();
+        bad_body[2] ^= 0xFF;
+        assert_eq!(inflate_whole(&bad_body, &mut out), Err(INVALID_DATA));
+        assert_eq!(inflate_whole(&packed, &mut out), Ok(plain.len()));
+        assert_eq!(out, plain);
+    }
+
+    #[test]
+    fn the_libdeflate_switch_reads_as_documented() {
+        assert!(!libdeflate_from(None));
+        assert!(!libdeflate_from(Some("0")));
+        assert!(libdeflate_from(Some("1")));
     }
 }

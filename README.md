@@ -363,6 +363,12 @@ commits taken from elsewhere name the commit and its author.
   every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
   reads into title memory.
 - **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
+- **[kroeeee-eeee/RDNA-proton-line](https://github.com/kroeeee-eeee/RDNA-proton-line)**:
+  DirectStorage's zlib streams through libdeflate.
+- Third-party code built in from source: [libdeflate](https://github.com/ebiggers/libdeflate)
+  (MIT, Copyright 2016 Eric Biggers, 2024 Google LLC) through the crates `libdeflate-sys` and
+  `libdeflater` (Apache-2.0), pinned to 1.26.1 in `Cargo.lock`, for
+  `VICTORY_DSTORAGE_LIBDEFLATE`; its `build.rs` only compiles libdeflate's C files.
 - **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same
   title behaves under another layer; no code of it is here.
 - This fork's changes were made with [Claude Code](https://claude.com/claude-code).

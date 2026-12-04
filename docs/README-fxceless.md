@@ -94,6 +94,10 @@ Memory sync between the title's memory and the copies on the card:
   `VICTORY_PAGE_WRITES=guards`; `0` counts them only; `1`, `slots`, `all` do
   more or other things).
 - Failed page-destination reads are retried (`VICTORY_DSTORAGE_RETRIES=0` = as before).
+- `VICTORY_DSTORAGE_LIBDEFLATE=1` (off in the code, on in `play-1080p.sh`): zlib
+  streams are inflated by libdeflate in one call into the whole destination
+  instead of by zlib-rs; the same bytes. A/B-able in diagnostics builds; the
+  streams and MB/s of each are logged at each 4,096th stream.
 
 Card memory (the test card is full from the first frame of the world: 85 to
 99 % of its budget for a whole run, about 26,000 texture copies let go and
