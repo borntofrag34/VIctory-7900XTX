@@ -55,6 +55,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::{HSTRING, Interface, PCWSTR};
 
+mod name_gate;
+
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Keeps the pipeline library and the early list in `dir` from now on.
@@ -417,12 +419,21 @@ unsafe impl Sync for Library {}
 
 /// Held by a load of the pipeline named `name`: loads of the same name
 /// wait for each other (the host's one exception to the library's thread
-/// safety: such a load may change that pipeline's entry). Names share 64
-/// locks, so two different names seldom wait.
-fn same_name(name: &str) -> MutexGuard<'static, ()> {
+/// safety: such a load may change that pipeline's entry).
+///
+/// `VICTORY_LIBRARY_NAME_GATE` (on; A/B-able): only loads of the exact same
+/// name wait, and different names share only the brief bookkeeping lock,
+/// never the driver's load call (lobomfz/VIctory-xmem PR 335, 1d234cc0,
+/// loyodea). `=0`: names share 64 locks, as before, so two different names
+/// that fall on one lock wait for each other's load.
+fn same_name(name: &str) -> (Option<MutexGuard<'static, ()>>, Option<name_gate::Guard<'static>>) {
+    if crate::toggled!("VICTORY_LIBRARY_NAME_GATE") {
+        static GATE: OnceLock<name_gate::NameGate> = OnceLock::new();
+        return (None, Some(GATE.get_or_init(name_gate::NameGate::default).enter(name)));
+    }
     static LOADING: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
     let at = name.bytes().fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(usize::from(b)));
-    LOADING[at % LOADING.len()].lock().unwrap_or_else(|e| e.into_inner())
+    (Some(LOADING[at % LOADING.len()].lock().unwrap_or_else(|e| e.into_inner())), None)
 }
 
 /// With `VICTORY_LIBRARY_LOCK=1`: held by every library call, as before.
