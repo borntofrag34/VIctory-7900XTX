@@ -121,28 +121,61 @@ fn drive_keys() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_KEYS_DRIVE").is_some_and(|v| v == "1"))
 }
 
+/// The keys' places (scan codes) that move and drive with
+/// `VICTORY_KEYS_DRIVE=1`, whatever layout Wine gives the keyboard: W, A, S
+/// and D on a QWERTY keyboard, Z, Q, S and D on an AZERTY one.
+const PLACE_UP: u32 = 0x11;
+const PLACE_LEFT: u32 = 0x1e;
+const PLACE_DOWN: u32 = 0x1f;
+const PLACE_RIGHT: u32 = 0x20;
+const PLACES: [u32; 4] = [PLACE_UP, PLACE_LEFT, PLACE_DOWN, PLACE_RIGHT];
+
 fn fallback(keys: &[KeyState]) -> PadState {
-    let on = |vk: u8| {
-        if keys.iter().any(|k| k.virtual_key == vk) {
+    pad_of(keys, drive_keys())
+}
+
+/// [`fallback`], `drive` saying whether `VICTORY_KEYS_DRIVE=1`.
+fn pad_of(keys: &[KeyState], drive: bool) -> PadState {
+    // With `VICTORY_KEYS_DRIVE=1` the four places move and drive only: the
+    // letters Wine gives them (Z and Q under a French layout) press nothing
+    // else.
+    let on = |vk: u8| -> f32 {
+        if keys.iter().any(|k| k.virtual_key == vk && !(drive && PLACES.contains(&(k.scan_code & 0xff)))) {
             1.0
         } else {
             0.0
         }
     };
-    PadState {
-        buttons: FALLBACK_BUTTONS
-            .iter()
-            .filter(|(vk, _)| on(*vk) != 0.0)
-            .fold(0, |all, (_, bit)| all | bit),
-        // `VICTORY_KEYS_DRIVE=1`: W and S also press the right and left
-        // triggers, so that the keys that walk drive too (accelerate,
-        // brake and reverse); on foot they then also fire and aim.
-        left_trigger: if drive_keys() { f32::max(on(b'Z'), on(b'S')) } else { on(b'Z') },
-        right_trigger: if drive_keys() { f32::max(on(b'C'), on(b'W')) } else { on(b'C') },
-        left_x: on(b'D') - on(b'A'),
-        left_y: on(b'W') - on(b'S'),
-        right_x: on(b'L') - on(b'J'),
-        right_y: on(b'I') - on(b'K'),
+    let at = |scan: u32| -> f32 {
+        if keys.iter().any(|k| k.scan_code == scan) {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    if drive {
+        PadState {
+            buttons: FALLBACK_BUTTONS.iter().filter(|(vk, _)| on(*vk) != 0.0).fold(0, |all, (_, bit)| all | bit),
+            // The keys that walk drive too: up also presses the right
+            // trigger (accelerate), down the left (brake and reverse); on
+            // foot they then also fire and aim.
+            left_trigger: on(b'Z').max(at(PLACE_DOWN)),
+            right_trigger: on(b'C').max(at(PLACE_UP)),
+            left_x: at(PLACE_RIGHT) - at(PLACE_LEFT),
+            left_y: at(PLACE_UP) - at(PLACE_DOWN),
+            right_x: on(b'L') - on(b'J'),
+            right_y: on(b'I') - on(b'K'),
+        }
+    } else {
+        PadState {
+            buttons: FALLBACK_BUTTONS.iter().filter(|(vk, _)| on(*vk) != 0.0).fold(0, |all, (_, bit)| all | bit),
+            left_trigger: on(b'Z'),
+            right_trigger: on(b'C'),
+            left_x: on(b'D') - on(b'A'),
+            left_y: on(b'W') - on(b'S'),
+            right_x: on(b'L') - on(b'J'),
+            right_y: on(b'I') - on(b'K'),
+        }
     }
 }
 
@@ -1415,6 +1448,27 @@ mod tests {
     use crate::HostPolicy;
     use victory_loader::Provenance;
     use victory_pe::ImportSymbol;
+
+    #[test]
+    fn drive_keys_follow_the_places_whatever_the_layout() {
+        let key = |vk: u8, scan: u32| KeyState { scan_code: scan, virtual_key: vk, ..Default::default() };
+        // Wine with a French layout: the key at W's place is Z, at A's Q.
+        let gas = pad_of(&[key(b'Z', 0x11)], true);
+        assert_eq!((gas.right_trigger, gas.left_trigger, gas.left_y), (1.0, 0.0, 1.0));
+        let left = pad_of(&[key(b'Q', 0x1e)], true);
+        assert_eq!((left.left_x, left.buttons & LEFT_SHOULDER), (-1.0, 0));
+        // QWERTY: the same places.
+        let brake = pad_of(&[key(b'S', 0x1f)], true);
+        assert_eq!((brake.left_trigger, brake.right_trigger, brake.left_y), (1.0, 0.0, -1.0));
+        assert_eq!(pad_of(&[key(b'W', 0x11)], true).right_trigger, 1.0);
+        // C and the Z key away from W's place still press the triggers.
+        assert_eq!(pad_of(&[key(b'C', 0x2e)], true).right_trigger, 1.0);
+        assert_eq!(pad_of(&[key(b'Z', 0x2c)], true).left_trigger, 1.0);
+        // Without the switch: as before, by letters.
+        let off = pad_of(&[key(b'Z', 0x11)], false);
+        assert_eq!((off.left_trigger, off.right_trigger, off.left_y), (1.0, 0.0, 0.0));
+        assert_eq!(pad_of(&[key(b'Q', 0x1e)], false).buttons & LEFT_SHOULDER, LEFT_SHOULDER);
+    }
 
     #[derive(Default)]
     struct FakeHost {

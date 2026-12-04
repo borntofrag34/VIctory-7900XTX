@@ -280,10 +280,13 @@ title's window has focus:
 | F / H | stick clicks |
 | Esc, Tab | Menu, View |
 
-`VICTORY_KEYS_DRIVE=1` (off by default): W and S also press the right and left
-triggers, so the keys that walk also drive (accelerate, brake and reverse); on
-foot they then also fire and aim. Handy to drive by hand through a stream
-(Sunshine and Moonlight), where W arrives for an AZERTY Z.
+`VICTORY_KEYS_DRIVE=1` (off by default): the keys at W, A, S and D's places
+(scan codes, whatever layout Wine gives the keyboard: W/A/S/D on QWERTY, Z/Q/S/D
+on AZERTY) move, and up and down also press the right and left triggers, so the
+keys that walk also drive (accelerate, brake and reverse); on foot they then
+also fire and aim. Those four keys press nothing else (under Wine's French
+layout the key at W's place was Z, the brake, and A's was Q, a shoulder).
+Handy to drive by hand through a stream (Sunshine and Moonlight).
 
 ## Commands
 
