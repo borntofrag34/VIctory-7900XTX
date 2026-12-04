@@ -3527,6 +3527,34 @@ them; `VICTORY_TEXTURE_RETRY` (a1244386: a texture refused for want of memory tr
 500 ms) never acted, no texture being refused at 12 or 8 GB. Patch kept in
 `~/Games/victory-logs/i87-room-real-retry.patch`.
 
+### Three crash fixes from other lines (issue #107 points 2-4, run 805, 2026-12-04)
+
+Each in its own commit, under the rule for neutral changes (the mechanism acts or is checked by its
+test, nothing measured against it, clean picture):
+
+- **The heartbeat watchdog's second loop** (`HEARTBEAT_2`, `+0x2215d9b`). The title picks one of
+  its two heartbeat loops per run; #102 covered the first (`+0x2215c35`). In the second, the hook
+  call and the store to address 0 (`+0x2215da9`) are jumped over: `xor eax, eax ; jmp` to
+  `+0x2215db7`, over the 7 original bytes `48 8b 05 a6 05 fa 04` (checked first; the same in our
+  image). From kcdev1/victory-linux-native `watchdog()` (main after `f941f58`, which had only the
+  first loop). `VICTORY_TITLE_WATCHDOG=1` keeps the title's bytes. Unit test: landing address and
+  hook pointer (`0x71b6348`). Run 805: `resolution: patched site=0x2215d9b`, `Done`.
+- **APU heap blocks held while the XMA decoder uses them** (`crates/victory-hle/src/modules/audio.rs`):
+  `heap_bytes` returns a `HeapSlice` holding the block's `Arc<Allocation>`, so an `ApuFree` during a
+  decode no longer frees memory under it. zocram4cc/victory-linux-perf `8d1bd745`, applied as it
+  is, with its test. Found by reading; no known audio crash goes with it.
+- **16 MiB stacks** for `victory-aside` and the pool threads (`victory-land` and the others of
+  `land.rs`): under Proton, Wine ended them with "virtual_setup_exception stack overflow" on the
+  2 MiB default (PRBC/RDNA2-proton-cherrypick `d6a92d1`, after zocram4cc `776fa814`). Preventive:
+  no "stack overflow" in run 805 or in our earlier logs.
+
+Unit tests (victory-loader, victory-hle, own prefix): the two new ones pass; the 3 failures are on
+the known list (`net::only_loopback_is_reachable`, `xgamesave::a_kept_blob_past_the_link_limit_is_copied`,
+`load_probe`). Run 805 (town, Gapfels' save, `VICTORY_KEYS_DRIVE=1`, ~4 min): no crash, no
+device loss, no amdgpu timeout, picture as before. Its frames (median 44.6 fps over the run) do
+not compare with drives 774/792 (43.4/43.3): part of it is in the cinematic camera, and no switch
+lets an A/B in one run.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
