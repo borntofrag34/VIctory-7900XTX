@@ -3499,6 +3499,34 @@ Town drives by hand (Gapfels' save, Carlos through Sunshine), each switch turned
   `1d234cc0`) -0.29 ± 0.51. The same warnings as runs 772-773, no error. All neutral, all
   merged on (`15e9d43d7`, `b1ac1dfde`); `=0` (`fair`, `all` for the first two) as before.
 
+### Textures placed at tight alignment: `VICTORY_POOL_TIGHT`, on (issue #87, runs 792-803, 2026-12-04)
+
+Pooled textures (`pool.rs` `texture()`) were each given a 64 KiB multiple of a block. Now, where the
+host says it has tight alignment (`D3D12_FEATURE_D3D12_TIGHT_ALIGNMENT`, tier 1 or more), a texture
+is asked with `D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT` and its piece takes the size at the alignment
+the host answers (4 KiB for most). Port of lobomfz/VIctory-xmem PR #306 `9bba82dbbc` (Jenslee
+Dsouza; RX 9070 XT: rounding 1,161 -> 108 MB). Unlike `VICTORY_POOL_SMALL`'s 4 KiB ask (two device
+losses on 2026-11-25), the host lays the texture out for the alignment it gives. `=0`: as before.
+The log says the tier once and counts the textures every power of two.
+
+- **Our vkd3d-proton** (Proton Experimental 11.0-20261112) answers tier 1. In town, of 65,536
+  textures asked, ~61,700 come out under 64 KiB (2.9 GB of them).
+- **16 GB, no ballast** (town, still-awake keys, 240 s): the card held by the game 13.0 GiB off
+  (run 799) -> 11.8-11.9 GiB on (798, 800-803); median frame 43.0 off, 43.0-43.7 on (separate
+  runs, not an A/B); the same picture at frame 4096.
+- **A simulated 8 GB card** (`tools/vram-ballast.py 7680`: a Vulkan process holds that much VRAM
+  beside the game, which then sees a 7.4-7.8 GB budget): PC memory the card uses in its place
+  (GTT) 12.6 GiB without (run 795) -> 8.9 GiB with (797); clean picture.
+- **Device losses:** none in the six runs on (797, 798, 800-803), none in the kernel log.
+- Merged on, under the rule for neutral changes (memory gained, no frame cost, same picture).
+
+**Also tried for #87, not taken** (runs 792-795, ballast as above): BoyfriendOfMandy's
+`VICTORY_ROOM_REAL` (cc44c44d: no room for textures by free space in blocks with the card within
+256 MiB of its budget) leaves a shop wall and the lead black at 8 GB, where the count before shows
+them; `VICTORY_TEXTURE_RETRY` (a1244386: a texture refused for want of memory tried again after
+500 ms) never acted, no texture being refused at 12 or 8 GB. Patch kept in
+`~/Games/victory-logs/i87-room-real-retry.patch`.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):

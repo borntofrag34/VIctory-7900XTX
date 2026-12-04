@@ -542,6 +542,61 @@ fn small_placement() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_SMALL").is_some_and(|v| v != "0"))
 }
 
+/// `D3D12_RESOURCE_FLAG_USE_TIGHT_ALIGNMENT`.
+const TIGHT: D3D12_RESOURCE_FLAGS = D3D12_RESOURCE_FLAGS(0x400);
+
+/// Whether pooled textures are asked with tight alignment ([`TIGHT`]):
+/// `VICTORY_POOL_TIGHT` (on unless `0`) and the host says it has it
+/// (`D3D12_FEATURE_D3D12_TIGHT_ALIGNMENT`, 54, tier 1 or more; asked once,
+/// the tier said in the log). A texture's piece is then the size at the
+/// alignment the host answers (4 KiB multiples, 256 bytes for the smallest,
+/// 64 KiB for a large one) where it was always a 64 KiB multiple.
+///
+/// Ported from lobomfz/VIctory-xmem PR #306, 9bba82dbbc (Jenslee Dsouza):
+/// on an RX 9070 XT (RADV, 1440p) rounding 1,161 -> 108 MB, slots held back
+/// for want of room 152 -> 0, the card 13,326 -> 13,020 MB with 415 MB more
+/// textures loaded. Unlike [`small_placement`]'s 4 KiB ask (two device
+/// losses on 2026-11-25), the host lays the texture out for the alignment
+/// it answers. Issue #87.
+fn tight(device: &ID3D12Device) -> bool {
+    static TIER: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    let tier = *TIER.get_or_init(|| {
+        let mut tier = 0i32;
+        // SAFETY: a plain query into our integer (the struct is one tier).
+        let asked = unsafe {
+            device.CheckFeatureSupport(D3D12_FEATURE(54), (&raw mut tier).cast(), size_of::<i32>() as u32)
+        };
+        let tier = if asked.is_ok() { tier } else { 0 };
+        let on = std::env::var_os("VICTORY_POOL_TIGHT").is_none_or(|v| v != "0");
+        tracing::info!(tier, asked_ok = asked.is_ok(), switch_on = on, "pool: the host's tight alignment tier (VICTORY_POOL_TIGHT)");
+        if on { tier } else { 0 }
+    });
+    tier >= 1
+}
+
+/// Since the start: textures asked with tight alignment, of them placed at
+/// less than 64 KiB, and their bytes.
+static TIGHT_ASKED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Counts a texture asked with tight alignment; a line at the 64th, 128th, ...
+fn note_tight(size: u64, alignment: u64) {
+    let size = if size == u64::MAX { 0 } else { size };
+    let n = TIGHT_ASKED[0].fetch_add(1, Ordering::Relaxed) + 1;
+    if size != 0 && alignment < 65536 {
+        TIGHT_ASKED[1].fetch_add(1, Ordering::Relaxed);
+    }
+    let bytes = TIGHT_ASKED[2].fetch_add(size, Ordering::Relaxed) + size;
+    if n.is_power_of_two() && n >= 64 {
+        tracing::info!(
+            textures = n,
+            under_64k = TIGHT_ASKED[1].load(Ordering::Relaxed),
+            mb = bytes >> 20,
+            last_alignment = alignment,
+            "pool: textures asked with tight alignment"
+        );
+    }
+}
+
 /// Diagnostics: whether the card reads a pooled texture inside the piece it
 /// was placed in. A block's address is taken as the lowest of its textures'
 /// descriptor bases less their pieces' starts (a texture's first level may
@@ -710,12 +765,20 @@ pub(crate) unsafe fn texture(
     // each otherwise.
     // SAFETY: the caller's description.
     let mut d = unsafe { *desc };
-    d.Alignment = if small_placement() { u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT) } else { 0 };
+    // (Tight alignment, [`tight`], where the host has it: no 4 KiB ask.)
+    let tight = tight(device);
+    d.Alignment = if small_placement() && !tight { u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT) } else { 0 };
+    if tight {
+        d.Flags |= TIGHT;
+    }
     // SAFETY: plain queries.
     let mut info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
-    if info.SizeInBytes == u64::MAX || info.Alignment != d.Alignment {
+    if info.SizeInBytes == u64::MAX || !tight && info.Alignment != d.Alignment {
         d.Alignment = 0;
         info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
+    }
+    if tight {
+        note_tight(info.SizeInBytes, info.Alignment);
     }
     if info.SizeInBytes == u64::MAX {
         return None;
