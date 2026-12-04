@@ -3387,6 +3387,49 @@ Merged under the rule for neutral changes, on by default.
 `VICTORY_KEYS_DRIVE=1` (`gameinput.rs`, off by default), for these drives: W and S also press the
 right and left triggers.
 
+### The graphics heap's twin in the card's memory: `VICTORY_HEAP_TWIN`, held (issue #104, runs 766-770, 2026-12-04)
+
+- **What.** Darner's heap twin (TrustNo1-Coder/Darner `ea36ba94`, follow-ups to tyr0nsur/Darner
+  `ef01f05d`; on by default there since `f6e84ff9`, +15-18 % in town on an RTX 5070 under
+  Windows). Re-done on our tree behind `VICTORY_HEAP_TWIN=1`: `xmem` makes the title's 185 MB
+  graphics heap (0x4ddf0000+0xb900000, kind 0x42000, flags 7) private memory below 4 GiB with
+  `MEM_WRITE_WATCH`, the title's splits and page mappings in it do nothing; its last 174 MB get a
+  twin in a `GPU_UPLOAD` heap; title buffers there are placed in the twin (`port::place_in`), and
+  the 4 KiB parts written are copied up before each submission (`heap_twin::sync`, from our
+  `watch` journal: `writes_after`) and by a thread ahead. The layout is given for the retail
+  build only (`RETAIL_GRAPHICS_HEAP` in `apps/victory/src/run.rs`). Its `CBV_ALIGN` half
+  (`48dab5c9`, `0f8f872a`) was not taken: renderer port 5 already reads constants where the title
+  has them. Read once at the start: not A/B-able. Kept on the fork's branch `i104-heap-twin-held`
+  (`cf47787ca`), not merged.
+- **Under Wine.** `VirtualAlloc2` with `MEM_WRITE_WATCH` below 4 GiB works, and `GetWriteWatch`
+  gives the 4 KiB pages written (unit test `the_private_heap_is_watched_below_4_gib`); Proton's
+  write watch is the kernel's (userfaultfd and `PAGEMAP_SCAN`), not a fault handler of Wine's.
+- **What differs from Darner.** On their Windows line port 1 places nothing ("not one stretch of a
+  section"), so the heap was copies kept by guards: ~87,000 write faults per 10 s that the twin
+  takes away. Here port 1 (`VICTORY_PORT_CONSTANTS=1`) already places the whole 185 MB in place
+  with no guard and no copy: the twin only moves where the card reads (its memory instead of the
+  PC's through the bus), against copies on the CPU.
+- **It acts.** Run 770: ~10 MB a frame copied up (2,500 parts), 16 of 17 submissions' syncs
+  already covered by the thread ahead (that thread 3.7-4.0 ms a frame, 2.6 ms of it asking the
+  write watch); guard faults 204 -> 143 a frame, blocks made read-only 799 -> 149, waiting for
+  the guards 38.9 -> 6.4 ms (all threads). The per-thread fault sampler took one sample only.
+- **Town, driven by hand** (Gapfels' save, Carlos through Sunshine; run 770 against
+  i106-drive6, the same line without the twin): **30 -> 18 fps** (fitted on draws, 0.75 ms per
+  1,000: +25.0 ± 1.8 ms a frame at equal draws), the card 87 -> 58 % busy. With the twin port 1
+  has no region left (the heap is no longer view memory: "0 regions in place"), the heap's first
+  11 MB are copies again, and the thread that copies back went from 3.3 ms and 0.3 MB to
+  20-24 ms and 10 MB a frame (fetches of card copies 4 -> 12 ms, looking through copies in the
+  PC's memory 0 -> 10.8 ms); renderer port 2 no longer adopts the title's view heap (178 records
+  found by the fallback). The one drive was enough: a loss of this size is no noise.
+- **Verdict.** Not merged. To gain anything here the twin would have to keep port 1's region and
+  port 2 over the heap's first parts, and then only the card's reads move; the town is limited by
+  the processor (~1.5 ms per 1,000 draws), so little to win. Runs 766-769 were starts to get the
+  drive keys right.
+- **Drive keys.** Under Wine's French layout the key at W's place is Z: with
+  `VICTORY_KEYS_DRIVE=1` it pressed the brake and the accelerator at once, and A's place was Q
+  (a shoulder). Now the four places (scan codes) move and drive and press nothing else
+  (`5481d8e45`, unit test).
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
