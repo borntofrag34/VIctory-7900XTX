@@ -44,8 +44,11 @@ pub mod structure;
 /// float-to-integer without double rounding, VCCZ at the guest wave width,
 /// bitwise abs and neg of v_mov and v_cndmask (14,427 programs change in text
 /// by that step alone), and of v_cmp_class (507 more); pictures checked on nine
-/// recorded frames.)
-pub const TRANSLATOR_VERSION: u32 = 0x4c00_0009;
+/// recorded frames; 0x4c00_000a (issue #61, the rest): the early depth of the
+/// cell-window prepass (xmem fe13f182, 1 program), mesh groups in whole waves,
+/// mesh loops left through their exit at the limit, 16-bit writes over the
+/// registers the host lacks (VIctory-NVIDIA 6bbb6bca, part; 292 programs).)
+pub const TRANSLATOR_VERSION: u32 = 0x4c00_000a;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
