@@ -3430,6 +3430,31 @@ right and left triggers.
   (a shoulder). Now the four places (scan codes) move and drive and press nothing else
   (`5481d8e45`, unit test).
 
+### Long frames, part one: upload ahead measured, DirectStorage through libdeflate (issue #105, runs 771-773, 2026-12-04)
+
+Town drives by hand (Gapfels' save, Carlos through Sunshine), each switch turned every 10 s
+(`VICTORY_AB=10,<switch>`), phases under 1,000 draws left out, fitted on draws.
+
+- **`VICTORY_UPLOAD_AHEAD` off** (run 771; kroeeee-eeee/RDNA-proton-line `622eac3` and zocram4cc
+  `6e3f997ec` found fewer long frames off): at equal draws the same, median -0.3 ± 1.1 ms with
+  it on, p90 -0.2 ± 2.3, p99 -1.2 ± 3.5. By side: off 29.5 fps, 79 frames of 50 ms or more
+  per 1,000, 4 of 100 ms; on 31.2 fps, 59 and 0 (on drew a little less). Their gain off is not
+  found here; it stays on (`scripts/play.sh`).
+- **`VICTORY_DSTORAGE_LIBDEFLATE=1`** (kroeeee-eeee/RDNA-proton-line `560437d`): each zlib stream
+  of DirectStorage inflated by libdeflate in one call into the whole destination, instead of
+  zlib-rs; the same bytes (their tests). Made A/B-able here, and the streams and MB/s of each way
+  logged. It acts: 779 against 603 MB/s a thread (run 773: 630,551 streams, 42.7 GB in 54.8 s,
+  against 532,713, 36.5 GB in 60.5 s), about a fifth less of the workers' time. The frame:
+  run 772 (3 min) +1.0 ± 2.0 ms, 34.3 -> 35.3 fps, p99 55 -> 47 ms; run 773 (longer)
+  -0.2 ± 1.0 ms, 31.7 -> 31.5 fps, p90 37 -> 44 ms: the tails went opposite ways, neutral.
+  Merged under the rule for neutral changes, on in `play-1080p.sh` (`fd6c77cac`); `=0`: zlib-rs.
+  libdeflate (C, MIT) through `libdeflater`/`libdeflate-sys` 1.26.1 (Apache-2.0), pinned; its
+  `build.rs` only compiles libdeflate's C files with `cc`.
+- **Left for a drive:** DirectStorage's oldest batch first and one worker woken per read (PRBC
+  `49aacaa`, after ReVIctory `f49e421`) and the placed texture made outside the table's lock
+  (lobomfz/VIctory-xmem PR 355, `4e6ec00a`), all three A/B-able, on the fork's branch
+  `i105-three-ab`.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
