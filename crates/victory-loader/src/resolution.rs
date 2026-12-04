@@ -292,6 +292,25 @@ pub const HEARTBEAT: Site = Site {
     bytes: &[0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xcc], // mov dword [0], 0 ; int3
 };
 
+/// The heartbeat watchdog's second loop (the title picks one of the two per
+/// run): `mov rax, [+0x71b6348]` (the optional hook) at +0x2215d9b, `test`,
+/// `je`, `call rax`, then the same store to address 0 at +0x2215da9 and
+/// `xor eax, eax ; int3` (+0x2215db4) before the loop goes on at +0x2215db7.
+/// [`HEARTBEAT`] covers only the first loop; when this one is chosen and the
+/// watchdog fires, the store ended the run. [`HEARTBEAT_2_CODE`] is kcdev1's
+/// (victory-linux-native `scale.rs`, `watchdog()`): `xor eax, eax`, which
+/// the skipped code did and the continuation reads, then a jump to
+/// +0x2215db7 (issue #107; `VICTORY_TITLE_WATCHDOG=1`: the title's bytes kept).
+pub const HEARTBEAT_2: Site = Site {
+    at: 0x2215d9b,
+    what: "the title's heartbeat watchdog's second loop: its hook call and store to address 0",
+    bytes: &[0x48, 0x8b, 0x05, 0xa6, 0x05, 0xfa, 0x04], // mov rax, [rip+0x4fa05a6]
+};
+
+/// What goes at [`HEARTBEAT_2`]: `xor eax, eax ; jmp +0x18` (to +0x2215db7),
+/// then three `nop`s.
+pub const HEARTBEAT_2_CODE: [u8; 7] = [0x31, 0xc0, 0xeb, 0x18, 0x90, 0x90, 0x90];
+
 /// What goes at [`WATCHDOG`]: eleven bytes of no-op (a 9-byte and a 2-byte `nop`).
 pub const WATCHDOG_CODE: [u8; 11] = [0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, 0x66, 0x90];
 
@@ -450,6 +469,7 @@ unsafe fn apply(base: usize, size: usize, scale_and_upscaler: bool) {
     if !title_watchdog_kept() {
         asked.push((&WATCHDOG, WATCHDOG_CODE.to_vec(), "logs and returns".to_owned()));
         asked.push((&HEARTBEAT, HEARTBEAT_CODE.to_vec(), "goes on".to_owned()));
+        asked.push((&HEARTBEAT_2, HEARTBEAT_2_CODE.to_vec(), "goes on".to_owned()));
     }
     for (site, code, value) in asked {
         // SAFETY: the caller's promise.
@@ -557,6 +577,28 @@ mod tests {
         assert!(!HEARTBEAT_CODE.contains(&0xcc) && !WATCHDOG_CODE.contains(&0xcc));
         assert_eq!(HEARTBEAT_CODE[..9], WATCHDOG_CODE[..9]);
         assert_eq!(HEARTBEAT_CODE[9..], [0x0f, 0x1f, 0x00], "nop dword [rax]");
+    }
+
+    #[test]
+    fn the_second_loop_jumps_to_where_it_goes_on() {
+        assert_eq!(HEARTBEAT_2_CODE.len(), HEARTBEAT_2.bytes.len());
+        assert!(!HEARTBEAT_2_CODE.contains(&0xcc));
+        // xor eax, eax (2), then jmp rel8 from the end of the jump.
+        assert_eq!(HEARTBEAT_2_CODE[..3], [0x31, 0xc0, 0xeb]);
+        let lands = HEARTBEAT_2.at + 2 + 2 + HEARTBEAT_2_CODE[3] as usize;
+        // The skipped block: mov rax, [hook] (7), test rax, rax (3), je (2),
+        // call rax (2), mov dword [0], 0 (11), xor eax, eax (2), int3 (1).
+        assert_eq!(lands, HEARTBEAT_2.at + 7 + 3 + 2 + 2 + 11 + 2 + 1);
+        assert_eq!(lands, 0x2215db7);
+        // The load is of the hook pointer (rip-relative), the same in both loops.
+        let disp = u32::from_le_bytes(HEARTBEAT_2.bytes[3..7].try_into().unwrap()) as usize;
+        assert_eq!(HEARTBEAT_2.at + 7 + disp, 0x71b6348);
+        // Its store is the first loop's, 0x174 bytes on.
+        assert_eq!(HEARTBEAT_2.at + 7 + 3 + 2 + 2, 0x2215da9);
+        assert_eq!(0x2215da9 - HEARTBEAT.at, 0x174);
+        // No site reaches into another.
+        assert!(HEARTBEAT.at + HEARTBEAT.bytes.len() <= HEARTBEAT_2.at);
+        assert!(HEARTBEAT_2.at + HEARTBEAT_2.bytes.len() <= WATCHDOG.at);
     }
 
     #[cfg(windows)]
