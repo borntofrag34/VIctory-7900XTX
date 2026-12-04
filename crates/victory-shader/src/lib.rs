@@ -47,7 +47,8 @@ pub mod structure;
 /// recorded frames; 0x4c00_000a (issue #61, the rest): the early depth of the
 /// cell-window prepass (xmem fe13f182, 1 program), mesh groups in whole waves,
 /// mesh loops left through their exit at the limit, 16-bit writes over the
-/// registers the host lacks (VIctory-NVIDIA 6bbb6bca, part; 292 programs).)
+/// registers the host lacks (VIctory-NVIDIA 6bbb6bca without its oracle tests,
+/// 291 programs).)
 pub const TRANSLATOR_VERSION: u32 = 0x4c00_000a;
 
 pub use dxbc::{Container, FourCC, Part};
