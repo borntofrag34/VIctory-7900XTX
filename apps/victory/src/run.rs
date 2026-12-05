@@ -283,6 +283,16 @@ pub fn run(
             }
         }
     }
+    // The title's 16-bit range allocator (xmem PR #466, issue #109): its slot
+    // ensure (+0xbc0380) runs under the allocator's own lock, and a -1 index
+    // is no longer taken for a free node (+0xad52e2). VICTORY_TITLE_RANGE_LOCK=0
+    // leaves the title as it is.
+    #[cfg(windows)]
+    if execute {
+        let size = image.info().size_of_image as usize;
+        // SAFETY: the image stays mapped and nothing of it has run yet.
+        unsafe { victory_loader::range_allocator::apply_asked(image.base(), size) };
+    }
     if !execute {
         println!("not executing (pass --execute to start the title)");
         return Ok(());

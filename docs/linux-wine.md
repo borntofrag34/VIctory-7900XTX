@@ -3595,6 +3595,38 @@ The trees in the background on the left also dropped out for one frame in these 
 69.9 s of its film: the whole tree and the palms gone, the buildings there). Not this cause: still open
 in #108 (`VICTORY_THIN=0`, `VICTORY_PORT_CONSTANTS=0` were too short to say).
 
+`VICTORY_TEXTURE_LOOK_MS=4000` (#108 point 1, lobomfz/VIctory-xmem PR #496: the longest wait between two
+looks at a texture slot whose memory is away counted by the frame's time, not by passes) was tried on the car
+park and not taken (runs 840-843, 2026-12-05, two pairs, ~65 s each). The `texlate` line's "last look that
+found the memory away to the upload" came later with it, not sooner: mean 326/375 ms without, 535/708 ms with;
+90 % <250/<500 ms without, <250/<4000 ms with. Carlos saw the trees go blurry and sharp in both. 41.1 -> 41.1 fps.
+
+### The title's range allocator under its own lock: `VICTORY_TITLE_RANGE_LOCK` (issue #109 point 1, runs 846-849, 2026-12-05)
+
+From lobomfz/VIctory-xmem PR #466 (vMohammad24, `a8df01c`; their xmem #436 "allocator freeze" and #142, a
+crash on a -1 link), in `crates/victory-loader/src/range_allocator.rs`, applied at load time in
+`apps/victory/src/run.rs`:
+
+- The title's 16-bit range allocator (array at `+0x908f020`) has a slot ensure at `+0xbc0380` that reads a
+  slot's sizes without the allocator's recursive lock (`+0x76b8e70`), then calls the free and alloc helpers,
+  each taking the lock alone. Two workers on one slot can both fail the check and break the linked lists: a
+  cycle hangs a worker (with our heartbeat sites, #102/#107, an endless freeze, not the title's watchdog), a
+  dangling -1 link faults. The 15-byte prologue (checked) becomes a 14-byte jump to a wrapper that takes the
+  lock (`+0x4b40`), calls the original through a trampoline and releases it (`+0x4d9dab0`).
+- `is_free_node` (`+0xad52d0`) let index 0xffff through: `je` -> `jbe` at `+0xad52e2` (9 bytes checked).
+
+Checked in our image (`victory-image-b99f876b74d4a77f.dll`): the bytes are those the patch checks; the
+function takes three arguments (rcx, edx, r8; r9 is not read) and tail-calls `+0xbc0750`, which then runs
+under the lock too; the helpers take the same lock object. `VICTORY_TITLE_RANGE_LOCK=0` leaves the title as
+it is. Each part logs a line ("range allocator: slot ensure wrapped with lock", "is_free_node sentinel check
+patched"), or a warning when the bytes differ. Their unit tests kept.
+
+Runs 846-849 (Gapfels' save standing in town with the still-awake keys, `play-1080p.sh`'s line, the same
+exe, lock / `=0` / lock / `=0`, no bars in any capture, ~6,800 draws): **47.1 / 47.1 / 47.1 / 47.2 fps**,
+21.2 ms each. No cost. Whether the freeze is gone takes long sessions by hand (it came after 40 min and
+more in xmem's reports); none of our logs had a fault at `+0xad533c` or `+0x2626911` before. Merged on,
+under the rule for neutral changes.
+
 ## Tools
 
 In `~/Games/victory-logs/tools/`, outside the repository (its policy takes no Python files):
