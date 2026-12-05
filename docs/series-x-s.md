@@ -225,3 +225,38 @@ frame" above:
   hang), for 1.4 fps. In the 79 runs of that day no record ran empty for want of budget and the
   largest group count asked for was 2,754 of 65,535, but those are car-park and boat runs, not
   town driven. Not measured: town, the boat save, a long session.
+
+**Where the card's idle time at the car park comes from (issue #111, runs 932-939; 2026-12-05).**
+The timeline's file now carries when each submission was sent (`sending`, `sent`) and the wall
+clock at its start; `tools/sent-begun.py` (the logs' folder) splits the card's idle time before
+each submission into the part before it was sent and the part after, and `QUEUE_SAMPLE=1` makes
+`measure.py` sample vkd3d-proton's queue threads beside (about 140,000 samples a second).
+
+- The card's work is the same in the frames whose first submission is late and in the others:
+  17.12 and 17.13 ms in 17 submissions (runs 929-930, 26 and 72 frames). What differs is before
+  the card.
+- Three runs as they are (933, 936, 938; 230 frames each): the card stands idle 2.3 to 2.8 ms a
+  frame. **About 1.0 ms** of it before the next submission was sent (the title and our
+  preparation: behind the landing of the frame's large submission come the read-backs, 4 to
+  5 ms of the title's own code, then 2 to 3 ms of the submitting thread before the next large
+  one goes). **About 1.1 ms** is sixteen hand-overs of 0.06 to 0.07 ms each, a submission sent
+  to an idle card and not begun yet. **About 0.5 ms** is long gaps before the large submission,
+  1 to 7 ms in 16 to 26 frames of 230: sent, and the card idle.
+- In those gaps vkd3d-proton's queue thread is asleep waiting for work 72 % of the time (its
+  usual wait) and on a processor the rest in bursts of 0.3 to 0.5 ms (run 933): the submission
+  has been handed to the kernel, and what holds it is below vkd3d-proton. Not seen further
+  (no kernel tools on this machine).
+- `VICTORY_CARD_AWAKE=0` (run 934; `play.sh` sets 1, a program counting on a compute queue):
+  the long gaps in 9 frames of 229 (0.29 ms a frame for 0.38 to 0.55), the idle time in all
+  2.3 ms and the frame 19.6 ms (51.0 fps) for 19.2 and 19.8 as it is: no gain to be had there,
+  as run 923 said.
+- `VKD3D_CONFIG=single_queue` (run 935): 3 fps, that counting program then stands in the
+  drawing queue. Not tried with `VICTORY_CARD_AWAKE=0`.
+- `VICTORY_JOIN_PARTS=16 VICTORY_JOIN_LISTS=96` for 8 and 48 (runs 937, 939 against 936, 938):
+  52.1 and 50.0 fps against 50.5 and 52.1, about as many submissions a frame (16 to 17): the
+  submissions are not waiting in the line to be joined.
+
+So nothing here is worth a change: the idle time has no one cause, and each part is a
+millisecond or less of a frame whose card work is 17.1 ms. The car park's fps is in that card
+work (11,700 small commands); `VICTORY_UNCLAMPED` above is the one measured cut so far.
+

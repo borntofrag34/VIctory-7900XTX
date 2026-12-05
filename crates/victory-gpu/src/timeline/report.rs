@@ -785,11 +785,24 @@ pub(super) fn chrome(
     for r in trace.runs.iter().filter(|r| r.on != (0, 0)) {
         write!(
             out,
-            ",\n{{\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":{:.1},\"dur\":{:.1},\"name\":\"submission {}\",\"args\":{{\"sent by\":{}}}}}",
+            ",\n{{\"ph\":\"X\",\"pid\":1,\"tid\":0,\"ts\":{:.1},\"dur\":{:.1},\"name\":\"submission {}\",\"args\":{{\"sent by\":{},\"sending\":{:.1},\"sent\":{:.1}}}}}",
             us(r.on.0),
             us(r.on.1) - us(r.on.0),
             r.fence,
-            r.thread
+            r.thread,
+            us(r.t0),
+            us(r.t1)
+        )?;
+    }
+    // The wall clock at `ts` 0, for what another program sampled meanwhile
+    // (`tools/queue-thread.py` in the logs' folder: where vkd3d's queue
+    // thread was while a sent submission had not begun on the card).
+    if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+        let since = super::record::ticks().saturating_sub(start) as f64 * 1e6 / frequency() as f64;
+        write!(
+            out,
+            ",\n{{\"ph\":\"M\",\"pid\":1,\"tid\":0,\"name\":\"clock\",\"args\":{{\"unix us at ts 0\":{:.0}}}}}",
+            now.as_micros() as f64 - since
         )?;
     }
     // Who woke whom.
