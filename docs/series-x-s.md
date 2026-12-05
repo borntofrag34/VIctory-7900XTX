@@ -179,3 +179,35 @@ smaller picture gives no fps in the car park because the frame there is commands
 in our translation of them; where the picture is the cost (the boat save, 3840x2160: 208-214 W) it
 does. Not measured: the same frame on Windows' driver, what bounds the title's own loop (its
 threads' code against our list calls in them), a capture at native size.
+
+**Runs 929 and 930: 221 frames instead of 30** (the same line, timelines at 60, 66, 72 and 78 s;
+a timeline's JSON holds about 28 frames of the card's submissions whatever its summary covers:
+`tools/timeline-card.py`, `tools/timeline-chain.py` beside the logs). This corrects "idle once a
+frame" above:
+
+| A frame of the car park, on the card | Run 929 (111 frames) | Run 930, `radv_enable_transfer_queue=true` (110) |
+|---|---|---|
+| Frame, mean | 19.50 ms (51.3 fps) | 19.43 ms (51.5 fps) |
+| The card running, mean | 17.12 ms | 16.90 ms |
+| The card idle, mean | 2.39 ms | 2.54 ms |
+| The first large submission, median | 4.88 ms | 4.76 ms |
+| The 15 others, median | 12.25 ms | 12.10 ms |
+| Idle between them, median | 0.81 ms | 0.99 ms |
+| Idle before the next frame's large submission, median | 0.08 ms (most 8.6) | 0.06 ms (most 7.5) |
+| Frames with under 1.5 ms idle | 53, of 18.0 ms (55.6 fps) | 55, of 17.7 ms |
+
+- In half the frames the card goes from one frame's last submission straight to the next one's
+  first: those frames are the card's work and nothing else, 18.0 ms. In the others the next
+  frame's first submission comes 1 to 8.6 ms late. The chain of work each present came out of
+  (16 frames a timeline) is the card running for 12.5 of its 18.8 ms a frame, then the relay's
+  landing, our list calls, the title's own code and the submission, 0.2 to 0.7 ms each.
+- So the car park is bound by the card's 17.1 ms of commands (58 fps if it never waited), and the
+  processor's side is late in half the frames for 2.4 ms a frame in the mean. A change that only
+  shortens the processor's side can give 51 -> 58 fps at most; beyond that the commands
+  themselves have to go.
+- RADV's transfer queue (the copy queue's read-backs on the card's DMA engine: 1.7 % of the time
+  on it, run 930) changes nothing: 19.50 -> 19.43 ms. Left off.
+- `replay --skip-clamps` does not know the batched clamp (`VICTORY_INDIRECT_BATCH`, what the
+  game records): the bound of our 237 clamp passes in the pipelined frame is still not measured
+  (1.2 ms by the timestamps).
+
