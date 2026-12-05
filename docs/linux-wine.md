@@ -255,7 +255,16 @@ brightness was taken (0 to 255).
   On an RX 7900 XT (RADV 26.3.1, Wine 11.22) over the opening, same keys, warm: 15.8 frames
   a second at 1920x1080 against 16.3 at 1280x720, both with the switch, which is inside
   what two runs of one setting differ by there. Off by default.
-- `--console series-s`: not run (`play.sh` passes no arguments to `victory run`).
+- `--console series-s`: `play.sh --series-s` (and `play-1080p.sh --series-s`, which then
+  leaves out FSR 4, `VICTORY_OUTPUT` and `VICTORY_UI_PLANE_720`: the Series S puts out
+  1920x1080 itself, two planes, drawn at 1280x720 through the title's own console FSR 4,
+  whose ACO pipelines are refused and rebuilt from its other form). Town, still-awake keys,
+  Gapfels save, 120 Hz, by turns (runs 851-856, cdb131815), fps a second over 140-240 s:
+  Series X (FSR 4.1.2 from 1920x1080) 51.0 and 50.5; Series X with `FIDELITYFX_DIR=none`
+  (the title's upscaler from 1280x720) 52.6 and 53.6; Series S 51.6 and 49.4. The Series S
+  draws 6,100-6,500 a frame against 6,700, holds 1.5 GiB less of the card's memory
+  (10.3 GiB) and 1 GiB less GTT, and is not faster: the card is busy all the time in each.
+  Not taken; the option stays for memory-short machines.
 
 ## The intro videos go forwards and back (`VICTORY_JOIN_PARTS`)
 

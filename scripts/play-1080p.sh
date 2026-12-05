@@ -152,17 +152,25 @@ here="$(cd "$(dirname "$0")" && pwd)"
 exe="${GAME_EXE:-$HOME/Games/GTA6/game_scarlett_master.exe}"
 
 # play.sh takes its options before the executable and the settings after it.
-options=() settings=()
+options=() settings=() series_s=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --wine) options+=("$1" "${2:-}"); shift ;;
+        --series-s) options+=("$1"); series_s=1 ;;
         --*) options+=("$1") ;;
         *) settings+=("$1") ;;
     esac
     shift
 done
 
-fsr=()
+fsr=() size=(VICTORY_OUTPUT=1920x1080 VICTORY_UI_PLANE_720=1)
+# --series-s: the Series S profile, which puts out 1080p itself (drawn at 1280x720, the
+# title's FidelityFX, two planes): no FSR 4 (it needs Series X), no VICTORY_OUTPUT and no
+# VICTORY_UI_PLANE_720; every other setting as in Series X.
+if [[ $series_s == 1 ]]; then
+    FIDELITYFX_DIR=none size=()
+    echo "Series S: the title's FidelityFX from 1280x720, no FSR 4"
+fi
 # A folder of our own, not a game's: the Steam folder this pointed at was uninstalled one day
 # and the script went back to the title's upscaler without a word.
 fx="${FIDELITYFX_DIR:-$HOME/.local/share/victory/fidelityfx}"
@@ -188,10 +196,10 @@ elif [[ "$fx" != none ]]; then
 fi
 
 exec "$here/play.sh" --start "${options[@]}" "$exe" \
-    VICTORY_OUTPUT=1920x1080 \
+    "${size[@]}" \
     VICTORY_PORT_CONSTANTS=1 VICTORY_PORT_DESCRIPTORS=1 VICTORY_PORT_CBV=1 \
     VICTORY_FRAME_INTERVAL_MS=16.667 VICTORY_FRAME_INTERVAL_DRAWS=500 VICTORY_CARD_BUFFERS_MIN_KB=64 \
-    VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_UI_PLANE_720=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
+    VICTORY_JOIN_PARTS_DRAWS=500 VICTORY_WC_NO_BACK=1 VICTORY_CARD_TOUCHED=1 VICTORY_WINDOWS_BAR_MB=4096 VICTORY_AMBIENT_SPECULAR=1 VICTORY_AMBIENT_ONCE=1 \
     VICTORY_ASK_ONE_WAVE=1 VICTORY_SWEEP_ASYNC=1 VICTORY_AMBIENT_SPECULAR_BOUND=1 VICTORY_AMBIENT_SPECULAR_ALPHA=1 VICTORY_SKIP_BINK=intro \
     VICTORY_TEXTURE_HASH_EVERY=64 VICTORY_CLAMP_SCAN=1 VICTORY_TEXTURE_ROOM_PERCENT=97 VICTORY_KILL_CONTINUE=1 VICTORY_ALIAS_SHARE=1 VICTORY_AMBIENT_ALPHA=1 VICTORY_DIRECT_PROTECT=1 VICTORY_GUARD_SPIN=200 VICTORY_WRITE_SITES=auto VICTORY_PRESENT_RELEASE=2 VICTORY_DSTORAGE_LIBDEFLATE=1 \
     "${fsr[@]}" "${settings[@]}"

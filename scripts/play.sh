@@ -19,6 +19,8 @@
 #                     kernel's userfaultfd and PAGEMAP_SCAN; system: Arch's Wine (not measured
 #                     since docs/linux-wine.md: what made both slow was not the write watch)
 #   --release         target/.../release instead of target/.../diag
+#   --series-s        the Series S profile (victory run --console series-s): 1080p out, drawn at
+#                     1280x720 through the title's FidelityFX, less memory told to the title
 # Environment: PROTON (Proton folder), WINEPREFIX, GPU_NAME (adapter by name or DXGI index),
 # VICTORY_SCREEN (the monitor the title covers, by its output's name as `xrandr --listmonitors`
 # gives it, e.g. HDMI-1; also as a KEY=VALUE; unset: the primary monitor).
@@ -29,7 +31,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 PROTON="${PROTON:-$HOME/.steam/steam/steamapps/common/Proton - Experimental}"
 GPU_NAME="${GPU_NAME:-}"
-build=diag safe=0 rt=0 cmd=0 windowed=0 hud=1 runtime=proton start=0
+build=diag safe=0 rt=0 cmd=0 windowed=0 hud=1 runtime=proton start=0 console=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
         --start) start=1 ;;
         --wine) shift; runtime="${1:-}" ;;
         --release) build=release ;;
+        --series-s) console=(--console series-s) ;;
         --cmd) cmd=1; shift; break ;;
         --) shift; break ;;
         *) break ;;
@@ -151,4 +154,4 @@ if [[ -n "${VICTORY_SCREEN:-}" && "${VICTORY_FULLSCREEN:-}" == 1 ]]; then
         echo "VICTORY_SCREEN=$VICTORY_SCREEN: no such monitor (xrandr --listmonitors); the primary one is used." >&2
     fi
 fi
-exec "$WINE" "$victory" run "$(winpath "$exe")" --execute
+exec "$WINE" "$victory" run "$(winpath "$exe")" --execute "${console[@]}"
