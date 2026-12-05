@@ -51,3 +51,46 @@ fps of the frame report lines (one every 5 s), mean over the window:
 Not taken: Series X with FSR 4.1.2 `native` stays the default. Candidates if fps matter more
 than sharpness: FSR 4.1.2 `quality` (`VICTORY_FSR_4K=quality` after `play-1080p.sh`'s
 settings), about +2.5 fps; Series S only for machines short of memory.
+
+## FSR 3.1 against FSR 4.1.2 and the title's upscaler, native to ultra performance (2026-12-05)
+
+linux-wine 789858360 (diag): `VICTORY_FSR_VERSION=3.1.5` now gets FSR 3.1 or stops (before, a
+version not offered fell back to any FSR 4 without a word), the log lists the versions offered
+(`4.1.2 *, 3.1.5, 2.3.4` with Cyberpunk's `amd_fidelityfx_upscaler_dx12.dll` and the driver's
+`amdxcffx64.dll` 2.4.0.4541), and `VICTORY_FSR_4K=ultra_performance` makes the picture at a third
+of the output (640x360). Run 846's line (as above, 120 Hz), Series X; 11 settings, two runs each
+in the car park (Gapfels' save, still-awake keys, 100 s, read from 55 s) and two from our own
+save (the interview and the boat, 185 s), by turns: runs 860-903, all to their end, every
+context the provider asked (`3.1.5` or `4.1.2 *`) at the size asked. Line generator and films:
+`~/Games/victory-logs/tools/fsr-batch.sh`; side-by-side videos (`fsr-compare.sh`) in
+`~/Games/victory-logs/fsr-compare/`: per preset the title's | FSR 3.1 | FSR 4 as 640x540 crops at
+1:1, and every preset of one version in a 3x2 mosaic.
+
+fps of the median frame, the mean of the two runs (each run's figure in the batch outputs
+`batch-fsr-860/871/882/893.out`):
+
+| Setting | Drawn at | Car park, 55-100 s | Boat save, 65-185 s | Boat scene, 140-185 s |
+|---|---|---|---|---|
+| The title's upscaler (`FIDELITYFX_DIR=none`) | 1280x720 | 51.7 | 68.0 | 40.9 |
+| FSR 3.1.5 `native` | 1920x1080 | 48.2 | 56.3 | 39.1 |
+| FSR 4.1.2 `native` | 1920x1080 | 47.1 | 56.3 | 40.8 |
+| FSR 3.1.5 `quality` | 1280x720 | 51.0 | 64.8 | 45.2 |
+| FSR 4.1.2 `quality` | 1280x720 | 52.8 | 67.0 | 43.3 |
+| FSR 3.1.5 `balanced` | 1129x635 | 50.8 | 67.8 | 42.1 |
+| FSR 4.1.2 `balanced` | 1129x635 | 53.0 | 69.4 | 47.4 |
+| FSR 3.1.5 `performance` | 960x540 | 52.8 | 72.9 | 47.4 |
+| FSR 4.1.2 `performance` | 960x540 | 52.7 | 72.3 | 47.3 |
+| FSR 3.1.5 `ultra_performance` | 640x360 | 53.8 | 77.8 | 49.9 |
+| FSR 4.1.2 `ultra_performance` | 640x360 | 52.5 | 79.2 | 49.9 |
+
+- Two runs of one setting lie up to 2.6 fps apart in the car park and up to 5 in the boat
+  scene: no difference between FSR 3.1 and FSR 4.1.2 at the same size is shown by these runs;
+  at every preset they are within that.
+- The car park is held by the processor: everything below native gives 51-54 fps, native
+  47-48. Native costs 4-5 fps there and 11-12 over the boat save.
+- Over the boat save, the size drawn sets the rate: native 56, quality 65-67, balanced 68-69,
+  performance 72-73, ultra performance 78-79. FSR 4.1.2 `quality` against the title's own from
+  the same 1280x720: 67.0 against 68.0.
+- Picture: in ultra performance FSR 3.1's edges stair-step (the roof's, a cheek against the
+  dark) and the shirt's print crawls where FSR 4's stay smooth; the two are different
+  upscalers, not one served for the other. The rest is for the eye (the videos).
