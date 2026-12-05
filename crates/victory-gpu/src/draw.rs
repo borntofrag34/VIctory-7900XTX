@@ -542,7 +542,9 @@ fn batches() -> u8 {
 
 /// The records clamped by the pass opened last ([`batches`]).
 struct Batch {
-    table: crate::indirect::batch::Table,
+    /// None: no pass was recorded, the executions read the title's own
+    /// records (`crate::indirect::unclamped`).
+    table: Option<crate::indirect::batch::Table>,
     scratch: ID3D12Resource,
     /// Dispatches since, which may have written arguments
     /// (`VICTORY_INDIRECT_BATCH=2`).
@@ -4758,17 +4760,34 @@ impl State {
             self.batch = None;
         }
         let (id, offset) = (args.id(), args.offset(arguments));
-        if let Some(b) = &mut self.batch
-            && let Some(at) = b.table.place(id, offset, kind)
-        {
-            return Some((b.scratch.clone(), at));
+        let plain = crate::indirect::unclamped();
+        if plain && !offset.is_multiple_of(4) {
+            return None;
+        }
+        if let Some(b) = &mut self.batch {
+            match &mut b.table {
+                None if plain => return Some((args.buffer.clone(), offset)),
+                Some(table) if !plain => {
+                    if let Some(at) = table.place(id, offset, kind) {
+                        return Some((b.scratch.clone(), at));
+                    }
+                }
+                // The switch changed since (`VICTORY_AB`): opened again.
+                _ => {}
+            }
         }
         self.batch = None;
+        if plain {
+            crate::indirect::open_unclamped(list);
+            self.batch = Some(Batch { table: None, scratch: args.buffer.clone(), wrote: false, waited: false });
+            IN_PLACE_INDIRECT[2].fetch_add(u64::from(in_place), Ordering::Relaxed);
+            return Some((args.buffer.clone(), offset));
+        }
         let (mut table, scratch) = crate::indirect::open_batch(list, (id, &args.buffer), &argument_copies(args))?;
         self.host_pipeline = 0;
         self.clear_host_roots(1);
         let at = table.place(id, offset, kind)?;
-        self.batch = Some(Batch { table, scratch: scratch.clone(), wrote: false, waited: false });
+        self.batch = Some(Batch { table: Some(table), scratch: scratch.clone(), wrote: false, waited: false });
         IN_PLACE_INDIRECT[2].fetch_add(u64::from(in_place), Ordering::Relaxed);
         Some((scratch, at))
     }

@@ -731,6 +731,55 @@ pub(crate) fn open_batch(
     Some((unsafe { batch::Table::new(at, base, ids) }, dst))
 }
 
+/// Whether the executions of one record without a count buffer read the
+/// title's own record where it lies in its host copy, with no clamp
+/// (`VICTORY_UNCLAMPED=1`; off; A/B-able): an experiment, to measure what
+/// the clamp passes cost a frame in the game (issue #111).
+///
+/// At each point where a batch's pass stood ([`open_batch`]) only its
+/// second wait is recorded ([`open_unclamped`]): the compute passes before
+/// it are done before the executions after it read their arguments. The
+/// pass, its wait for those compute passes, the table and the scratch
+/// buffer are not there.
+///
+/// What it gives up: the bound on records. A record that asks for more than
+/// the host can run runs as it is, until the system resets the display
+/// driver. In 79 runs of 2026-12-05 (car park and boat save) no record ran
+/// empty for want of its list's budget and the largest group count asked
+/// for was 2,754 of 65,535; another build of this code (larp,
+/// `larp-gpu/src/draw.rs`) clamps only eleven over-wide dispatch programs.
+///
+/// shortcut: the host copy is read as indirect arguments in the state it
+/// is in (the common one, or unordered access after the title's passes
+/// wrote it), which vkd3d-proton does not look at; not for Windows as it
+/// stands.
+pub(crate) fn unclamped() -> bool {
+    #[cfg(feature = "diagnostics")]
+    if let Some(on) = crate::ab::pick("VICTORY_UNCLAMPED") {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_UNCLAMPED").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line: the waits recorded in place of a
+/// batch's pass ([`unclamped`]).
+pub(crate) static UNCLAMPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What stands where a batch's pass would ([`unclamped`]): the wait for
+/// every compute pass recorded before, for the executions after it.
+pub(crate) fn open_unclamped(list: &HostList) {
+    UNCLAMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let l7 = if narrow() { list.list.list7() } else { None };
+    // SAFETY: an open list; neither barrier names a resource.
+    unsafe {
+        match l7 {
+            Some(l7) => wait(l7, COMPUTE, READ),
+            None => list.list.ResourceBarrier(&[uav_barrier()]),
+        }
+    }
+}
+
 /// Diagnostics (`VICTORY_ORDER_EPOCHS_CHECK=1`): whether a record clamped
 /// ahead, in a pass for several, is what a clamp recorded right here would
 /// store. It bounds the record in the title's memory as [`batch::SOURCE`]

@@ -168,12 +168,26 @@ pub struct Clamp {
     pub bytes: u64,
     /// Where its arguments are in [`RESULTS`].
     pub result: u64,
+    /// A batch's place in the scratch buffer (`HostList::batch_place`: the
+    /// batches of a recording each write a place of their own); none for
+    /// the clamp of one record or window, which writes from the start.
+    pub place: Option<u64>,
 }
 
+/// The bytes of a batch's place in its scratch buffer.
+const PLACE: u64 = (crate::indirect::batch::JOBS * crate::indirect::batch::SLOT) as u64;
+
 /// The clamp passes of a list (`psos`: the clamp's pipelines), given places
-/// in the results from `next` on.
+/// in the results from `next` on. Both forms are found: the clamp of one
+/// record or window (`crate::indirect`: constants, arguments, count, then
+/// the scratch buffer at parameter 3) and the batch
+/// (`crate::indirect::batch`: four sources, the table, then the scratch
+/// buffer at parameter 5), which is what a game with
+/// `VICTORY_INDIRECT_BATCH` records.
 pub fn find_clamps(cmds: &[Cmd], psos: &HashSet<u32>, next: &mut u64) -> Vec<Clamp> {
     let (mut bound, mut constants, mut to) = (NONE, [0u32; 6], None);
+    // The batches into each scratch buffer so far: the next one's place.
+    let mut batches: HashMap<u32, u64> = HashMap::new();
     let mut found = Vec::new();
     for (at, c) in cmds.iter().enumerate() {
         match c {
@@ -191,21 +205,30 @@ pub fn find_clamps(cmds: &[Cmd], psos: &HashSet<u32>, next: &mut u64) -> Vec<Cla
                 }
             }
             // The clamp's parameters: constants (kind, stride, records,
-            // ...), arguments, count, then where it writes.
+            // ...), arguments, count, then where it writes; a batch's: its
+            // sources (parameter 3 is one of them, read), the table, then
+            // where it writes.
             Cmd::RootView {
                 graphics: false,
-                param: 3,
+                kind: slot::UAV,
+                param: param @ (3 | 5),
                 va: Va::At { res, offset: 0 },
-                ..
-            } => to = Some(*res),
+            } => to = Some((*res, *param == 5)),
             Cmd::Dispatch { .. } if psos.contains(&bound) => {
-                if let Some(scratch) = to {
-                    let bytes = u64::from(constants[1]) * u64::from(constants[2]);
+                if let Some((scratch, batch)) = to {
+                    let (place, bytes) = if batch {
+                        let n = batches.entry(scratch).or_insert(0);
+                        *n += 1;
+                        (Some((*n - 1) * PLACE), PLACE)
+                    } else {
+                        (None, u64::from(constants[1]) * u64::from(constants[2]))
+                    };
                     found.push(Clamp {
                         at,
                         scratch,
                         bytes,
                         result: *next,
+                        place,
                     });
                     *next += bytes.next_multiple_of(256);
                 }
@@ -256,7 +279,7 @@ pub fn keep_clamped(cmds: Vec<Cmd>, clamps: &[Clamp]) -> anyhow::Result<Vec<Cmd>
             dst: RESULTS,
             dst_at: clamp.result,
             src: clamp.scratch,
-            src_at: 0,
+            src_at: clamp.place.unwrap_or(0),
             len: clamp.bytes,
         });
         out.push(moved(COPY_SOURCE, INDIRECT_ARGUMENT));
@@ -278,11 +301,15 @@ pub fn keep_clamped(cmds: Vec<Cmd>, clamps: &[Clamp]) -> anyhow::Result<Vec<Cmd>
 pub fn skip_clamps(cmds: Vec<Cmd>, clamps: &[Clamp]) -> Vec<Cmd> {
     let scratches: HashSet<u32> = clamps.iter().map(|c| c.scratch).collect();
     let by_at: HashMap<usize, &Clamp> = clamps.iter().map(|c| (c.at, c)).collect();
-    let mut last: HashMap<u32, u64> = HashMap::new();
+    // The scratch buffers batches write: an execution reads the batch whose
+    // place its offset is in, of the others the clamp recorded last.
+    let batched: HashSet<u32> = clamps.iter().filter(|c| c.place.is_some()).map(|c| c.scratch).collect();
+    let place = |scratch: u32, at: u64| if batched.contains(&scratch) { at / PLACE * PLACE } else { 0 };
+    let mut last: HashMap<(u32, u64), u64> = HashMap::new();
     let mut out = Vec::with_capacity(cmds.len());
     for (at, c) in cmds.into_iter().enumerate() {
         if let Some(clamp) = by_at.get(&at) {
-            last.insert(clamp.scratch, clamp.result);
+            last.insert((clamp.scratch, clamp.place.unwrap_or(0)), clamp.result);
             continue;
         }
         match c {
@@ -304,13 +331,14 @@ pub fn skip_clamps(cmds: Vec<Cmd>, clamps: &[Clamp]) -> Vec<Cmd> {
                 at,
                 count,
                 count_at,
-            } if last.contains_key(&args) => {
-                let result = last.get(&args).copied().unwrap_or(0);
+            } if last.contains_key(&(args, place(args, at))) => {
+                let from = place(args, at);
+                let result = last.get(&(args, from)).copied().unwrap_or(0);
                 out.push(Cmd::Indirect {
                     signature,
                     most,
                     args: RESULTS,
-                    at: result + at,
+                    at: result + at - from,
                     count,
                     count_at,
                 });
@@ -715,6 +743,7 @@ mod tests {
             scratch: 7,
             bytes: 16,
             result: 256,
+            place: None,
         };
         let transition = |flags| {
             barriers(&[Barrier::Transition {
@@ -846,12 +875,79 @@ mod tests {
     }
 
     #[test]
+    fn recorded_batches_are_found_kept_and_skipped() {
+        // What a game with `VICTORY_INDIRECT_BATCH` records
+        // (`crate::indirect::batch::record_with`, the legacy barriers).
+        let view = |kind, param, res, offset| Cmd::RootView {
+            graphics: false,
+            kind,
+            param,
+            va: Va::At { res, offset },
+        };
+        let batch = |scratch, before, table| {
+            vec![
+                barriers(&[uav(0), moved(scratch, before, 8)]),
+                pso(9),
+                view(slot::SRV, 0, 20, 0),
+                view(slot::SRV, 3, 23, 0),
+                view(slot::SRV, 4, 30, table),
+                view(slot::UAV, 5, scratch, 0),
+                view(slot::UAV, 6, 31, 0),
+                go(),
+                barriers(&[moved(scratch, 8, 0x200)]),
+            ]
+        };
+        let run = |args, at| Cmd::Indirect {
+            signature: 1,
+            most: 1,
+            args,
+            at,
+            count: 0,
+            count_at: 0,
+        };
+        let mut list = batch(5, 0, 256);
+        list.extend([pso(1), run(5, 64), run(5, 0)]);
+        list.extend(batch(5, 0x200, 4608));
+        // An execution of the first batch may come after the second pass.
+        list.extend([pso(1), run(5, PLACE + 32), run(5, 96), run(6, 0)]);
+        list.push(barriers(&[moved(5, 0x200, 0)]));
+        let mut next = 512;
+        let found = find_clamps(&list, &HashSet::from([9]), &mut next);
+        assert_eq!(
+            found.iter().map(|c| (c.scratch, c.bytes, c.result, c.place)).collect::<Vec<_>>(),
+            [(5, PLACE, 512, Some(0)), (5, PLACE, 512 + PLACE, Some(PLACE))]
+        );
+        assert_eq!(next, 512 + 2 * PLACE);
+        let kept = keep_clamped(list.clone(), &found).unwrap();
+        let copies: Vec<(u64, u64, u64)> = kept
+            .iter()
+            .filter_map(|c| match c {
+                Cmd::CopyBuffer { dst: RESULTS, dst_at, src: 5, src_at, len } => Some((*dst_at, *src_at, *len)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copies, [(512, 0, PLACE), (512 + PLACE, PLACE, PLACE)]);
+        let skipped = skip_clamps(list, &found);
+        assert!(!skipped.iter().any(|c| matches!(c, Cmd::Dispatch { .. } | Cmd::Barriers { .. })));
+        let runs: Vec<(u32, u64)> = skipped
+            .iter()
+            .filter_map(|c| if let Cmd::Indirect { args, at, .. } = c { Some((*args, *at)) } else { None })
+            .collect();
+        assert_eq!(
+            runs,
+            [(RESULTS, 512 + 64), (RESULTS, 512), (RESULTS, 512 + PLACE + 32), (RESULTS, 512 + 96), (6, 0)]
+        );
+    }
+
+    #[test]
     fn clamps_are_batched() {
         use crate::indirect::batch::job;
         let clamp = |kind, offset, records, source| {
+            // Arguments and count are read, the scratch buffer and the
+            // budget written.
             let view = |param, res| Cmd::RootView {
                 graphics: false,
-                kind: 2,
+                kind: if param < 3 { slot::SRV } else { slot::UAV },
                 param,
                 va: Va::At { res, offset: 0 },
             };

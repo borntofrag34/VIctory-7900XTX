@@ -57,7 +57,7 @@ with the presented one.
 | switch | does |
 |---|---|
 | `--compare` | runs the frame unchanged and with the experiments turn by turn, and prints the difference |
-| `--skip-clamps` | no argument clamps and no barriers of their scratch buffers; draws read arguments kept from a first run |
+| `--skip-clamps` | no argument clamps and no barriers of their scratch buffers; draws read arguments kept from a first run (both forms of clamp: one record or window, and the batches of `VICTORY_INDIRECT_BATCH`) |
 | `--batch-clamps` / `--batch-clamps 2` | argument clamps in batches, as `VICTORY_INDIRECT_BATCH=2` / `=1` does |
 | `--skip-hash-passes` | no compare/rehash passes over card buffers |
 | `--no-barriers` | no unordered-access barriers |

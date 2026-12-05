@@ -382,9 +382,10 @@ pub(crate) static PASSES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// For the frame-rate line, while [`scan`] has made passes.
 pub(crate) fn line(frames: f64) {
     let [passes, scanned] = [0, 1].map(|i| PASSES[i].swap(0, Relaxed) as f64 / frames);
-    if scanned > 0.0 {
+    let plain = super::UNCLAMPED.swap(0, Relaxed) as f64 / frames;
+    if scanned > 0.0 || plain > 0.0 {
         tracing::info!(
-            "batched argument clamps per frame: {passes:.1} passes, {scanned:.1} of them one group with a prefix sum (VICTORY_CLAMP_SCAN)"
+            "batched argument clamps per frame: {passes:.1} passes, {scanned:.1} of them one group with a prefix sum (VICTORY_CLAMP_SCAN); {plain:.1} waits in place of a pass, the records read unclamped (VICTORY_UNCLAMPED)"
         );
     }
 }

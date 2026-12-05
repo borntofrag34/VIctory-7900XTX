@@ -207,7 +207,21 @@ frame" above:
   themselves have to go.
 - RADV's transfer queue (the copy queue's read-backs on the card's DMA engine: 1.7 % of the time
   on it, run 930) changes nothing: 19.50 -> 19.43 ms. Left off.
-- `replay --skip-clamps` does not know the batched clamp (`VICTORY_INDIRECT_BATCH`, what the
-  game records): the bound of our 237 clamp passes in the pipelined frame is still not measured
-  (1.2 ms by the timestamps).
 
+**Our clamp passes, measured (issue #111, runs 931; 2026-12-05).**
+
+- `replay --skip-clamps` now knows the batch (`VICTORY_INDIRECT_BATCH`, what the game records:
+  the scratch buffer at root parameter 5, a place of 8,192 bytes a batch). The car-park frame
+  with its 237 passes and without, arguments read from a first run: **20.67 -> 17.82 ms on the
+  card** (medians of 6 loops), the same picture. That capture has the waits of
+  `VICTORY_CLAMP_SYNC=0` (two full waits a pass), which the game does not: an upper bound.
+- In the game, `VICTORY_UNCLAMPED=1` (new, off): the executions read the title's own records in
+  their host copy, and where a batch's pass stood only its second wait is recorded (about 200 a
+  frame). Run 931, the car park, `VICTORY_AB=10,VICTORY_UNCLAMPED`, 13 phases: **19.5 -> 19.0 ms
+  a frame in the mean (51.3 -> 52.7 fps)**, fitted on draws -0.66 +- 0.11 ms, by pairs of phases
+  -0.53 +- 0.07 ms. No card fault; the three frames kept in its phases are whole (looked at one
+  beside run 929's).
+- Left off: it gives up the bound on a record that asks for more than the card can run (a
+  hang), for 1.4 fps. In the 79 runs of that day no record ran empty for want of budget and the
+  largest group count asked for was 2,754 of 65,535, but those are car-park and boat runs, not
+  town driven. Not measured: town, the boat save, a long session.
