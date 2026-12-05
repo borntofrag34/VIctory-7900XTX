@@ -1,8 +1,8 @@
 //! Series X SDR 4K profiles for the title's PC FidelityFX dispatch.
 //!
 //! `VICTORY_FSR_4K=<preset>` (read in [`FsrPreset::requested`]): `quality`,
-//! `balanced` or `performance`, the picture made at 2/3, 1/1.7 or half of the
-//! output's width and height; `native`, at the output's own size (FidelityFX
+//! `balanced`, `performance` or `ultra_performance`, the picture made at 2/3,
+//! 1/1.7, half or a third of the output's width and height; `native`, at the output's own size (FidelityFX
 //! as anti-aliasing: the SDK's mode 0, the scale the title's method has on
 //! Series X). The output is 3840x2160, or the title's mode `VICTORY_OUTPUT`
 //! names (`victory_loader::resolution`; `run.rs` applies it with a profile
@@ -21,6 +21,7 @@ pub(super) enum FsrPreset {
     Quality,
     Balanced,
     Performance,
+    UltraPerformance,
 }
 
 impl FsrPreset {
@@ -31,7 +32,7 @@ impl FsrPreset {
             Ok(name) => Self::from_name(&name.trim().to_ascii_lowercase())
                 .map(Some)
                 .with_context(|| {
-                    format!("VICTORY_FSR_4K={name}: expected native, quality, balanced, performance or 0")
+                    format!("VICTORY_FSR_4K={name}: expected native, quality, balanced, performance, ultra_performance or 0")
                 }),
             Err(error) => Err(error.into()),
         }
@@ -43,6 +44,7 @@ impl FsrPreset {
             "quality" => Some(Self::Quality),
             "balanced" => Some(Self::Balanced),
             "performance" => Some(Self::Performance),
+            "ultra_performance" => Some(Self::UltraPerformance),
             _ => None,
         }
     }
@@ -53,6 +55,7 @@ impl FsrPreset {
             Self::Quality => "quality",
             Self::Balanced => "balanced",
             Self::Performance => "performance",
+            Self::UltraPerformance => "ultra_performance",
         }
     }
 
@@ -63,6 +66,7 @@ impl FsrPreset {
             Self::Quality => 1,
             Self::Balanced => 2,
             Self::Performance => 3,
+            Self::UltraPerformance => 4,
         }
     }
 
@@ -72,6 +76,7 @@ impl FsrPreset {
             Self::Quality => 2.0 / 3.0,
             Self::Balanced => 1.0 / 1.7,
             Self::Performance => 0.5,
+            Self::UltraPerformance => 1.0 / 3.0,
         }
     }
 
@@ -188,6 +193,7 @@ mod tests {
             (FsrPreset::Quality, [2560, 1440]),
             (FsrPreset::Balanced, [2258, 1270]),
             (FsrPreset::Performance, [1920, 1080]),
+            (FsrPreset::UltraPerformance, [1280, 720]),
         ] {
             let mut image = victory_loader::prepare(&bytes).unwrap();
             let scanout = *field::<5>(&mut image, 0x0247_ad4a).unwrap();
@@ -219,6 +225,7 @@ mod tests {
             (FsrPreset::Quality, [1280, 720]),
             (FsrPreset::Balanced, [1129, 635]),
             (FsrPreset::Performance, [960, 540]),
+            (FsrPreset::UltraPerformance, [640, 360]),
         ] {
             assert_eq!(preset.render_size([1920, 1080]), size);
             assert_eq!(FsrPreset::from_name(preset.name()), Some(preset));

@@ -178,6 +178,14 @@ fx="${FIDELITYFX_DIR:-$HOME/.local/share/victory/fidelityfx}"
 # victory.exe, where Proton's amdxc64.dll looks first; without it the prefix's own (Proton
 # Experimental's, 4.1.1 with its INT8 path for RDNA 3) and VICTORY_FSR_VERSION=4.1.1.
 lib="${FSR4_LIBRARY:-$HOME/.local/share/victory/amdxcffx64.dll}"
+# What a KEY=VALUE asks of FSR (VICTORY_FSR_4K=quality, VICTORY_FSR_VERSION=3.1.5 ...), for the line said.
+preset=native version=
+for kv in "${settings[@]}"; do
+    case "$kv" in
+        VICTORY_FSR_4K=*) preset="${kv#*=}" ;;
+        VICTORY_FSR_VERSION=*) version="${kv#*=}" ;;
+    esac
+done
 if [[ "$fx" != none && -f "$fx/amd_fidelityfx_upscaler_dx12.dll" ]]; then
     p="$(realpath -m "$fx")"
     fsr=(VICTORY_FIDELITYFX_DIR="Z:${p//\//\\}" VICTORY_FSR_4K=native)
@@ -185,11 +193,11 @@ if [[ "$fx" != none && -f "$fx/amd_fidelityfx_upscaler_dx12.dll" ]]; then
         for dir in "$here"/../target/x86_64-pc-windows-msvc/*/; do
             [[ -f "$dir/victory.exe" ]] && ! cmp -s "$lib" "$dir/amdxcffx64.dll" && cp "$lib" "$dir/amdxcffx64.dll" || true
         done
-        echo "FSR 4.1.2 native from $fx and $lib (FIDELITYFX_DIR=none: the title's upscaler)"
+        echo "FSR ${version:-4.1.2} $preset from $fx and $lib (FIDELITYFX_DIR=none: the title's upscaler)"
     else
         for dir in "$here"/../target/x86_64-pc-windows-msvc/*/; do rm -f "$dir/amdxcffx64.dll" || true; done
         fsr+=(VICTORY_FSR_VERSION=4.1.1)
-        echo "FSR 4.1.1 native from $fx, Proton's (no $lib; FIDELITYFX_DIR=none: the title's upscaler)"
+        echo "FSR ${version:-4.1.1} $preset from $fx, Proton's (no $lib; FIDELITYFX_DIR=none: the title's upscaler)"
     fi
 elif [[ "$fx" != none ]]; then
     echo "no amd_fidelityfx_upscaler_dx12.dll in $fx: the title's own upscaler from 1280x720 (copy the DLL there from a game that ships FSR 4, or name its folder in FIDELITYFX_DIR)" >&2

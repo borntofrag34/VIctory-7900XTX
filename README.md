@@ -189,11 +189,13 @@ the retail 1.0.2.1 Series X 4K SDR profile. `balanced` selects 2258×1270
 and `performance` selects 1920×1080. All three output 3840×2160. With
 `victory run` directly, set `VICTORY_FSR_4K` to the preset name; `native`
 (not in the launcher) renders at the output's own size, FidelityFX as
-anti-aliasing. With `VICTORY_OUTPUT=<width>x<height>` beside it (one of the
+anti-aliasing, and `ultra_performance` at a third of it (1280×720 for 4K). With `VICTORY_OUTPUT=<width>x<height>` beside it (one of the
 title's modes, as without a profile) that size is put out instead and the
 preset's share of it rendered: `VICTORY_OUTPUT=1920x1080` with `quality`
 renders 1280×720. `VICTORY_FSR_VERSION=<version>` asks the library for
-another upscaler than 4.1.2 (`4.1.1`, `3.1.5`: what it or the driver offers).
+another upscaler than 4.1.2 (`4.1.1`, `3.1.5`: what it or the driver offers;
+the log lists them). An FSR 4 not offered is served by another FSR 4; FSR 3.1
+not offered stops the run, never an FSR 4 in its place.
 On Linux the FSR 4 served is the one in `amdxcffx64.dll`: Proton Experimental's
 offers 4.1.1 (with its INT8 path for RDNA 3 cards). For 4.1.2, take the one in
 AMD's Windows driver (26.11.2: `7z e whql-amd-software-adrenalin-edition-26.11.2-win11-c.exe

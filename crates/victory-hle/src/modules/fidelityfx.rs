@@ -297,15 +297,34 @@ fn load(dir: &Path) -> Result<(Host, String), String> {
 /// `VICTORY_FSR_VERSION` says (read here; `4.1.1`, `3.1.5`: a library or a
 /// driver that offers another one, as Proton's does on Linux, where the FSR 4
 /// it serves is the one in its `amdxcffx64.dll`: "4.1.1 *, 3.1.5, 2.3.4" on an
-/// RX 7900 GRE there, and the title ended at once for want of 4.1.2).
+/// RX 7900 GRE there, and the title ended at once for want of 4.1.2). An FSR 4
+/// asked and not offered takes the first FSR 4 offered; any other version
+/// asked and not offered is an error (the list offered is in the log).
 fn wanted_version() -> &'static str {
     static WANTED: OnceLock<String> = OnceLock::new();
     WANTED.get_or_init(|| std::env::var("VICTORY_FSR_VERSION").ok().filter(|v| !v.trim().is_empty()).map_or_else(|| "4.1.2".to_owned(), |v| v.trim().to_owned()))
 }
 
-fn is_fsr_4_1_2(name: &str) -> bool {
-    name.strip_prefix(wanted_version())
+fn is_wanted(name: &str) -> bool {
+    is_version(name, wanted_version())
+}
+
+/// `name` is `version` (`3.1.5` matches `3.1.5` and `3.1.5 *`, not `3.1.50`).
+fn is_version(name: &str, version: &str) -> bool {
+    name.strip_prefix(version)
         .is_some_and(|suffix| !suffix.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Whether another FSR 4 may stand in for the version asked: only when an
+/// FSR 4 was asked. An FSR 3.1 asked and not offered is an error, never an
+/// FSR 4 in its place, which a comparison of the two would not see.
+fn fsr_4_may_stand_in(wanted: &str) -> bool {
+    wanted.starts_with("4.")
+}
+
+/// The provider a context was made with is the one the bridge wants.
+fn accepted_provider(name: &str) -> bool {
+    is_wanted(name) || (fsr_4_may_stand_in(wanted_version()) && is_fsr_4(name))
 }
 
 /// Any FSR 4 family provider (`4.<minor>.<patch>`, with the SDK's ` *` mark
@@ -353,31 +372,38 @@ fn select_version(query_fn: Call, device: &ID3D12Device) -> Result<(u64, String)
             "upscaler version names could not be queried (code {code})"
         ));
     }
-    let mut available = Vec::new();
-    let mut fallback: Option<(u64, String)> = None;
-    for (id, name) in ids.into_iter().zip(names).take(count as usize) {
-        if !name.is_null() {
-            // SAFETY: NUL-terminated name owned by the SDK.
-            let name = unsafe { CStr::from_ptr(name) }
-                .to_string_lossy()
-                .into_owned();
-            if is_fsr_4_1_2(&name) {
-                return Ok((id, name));
-            }
-            if is_fsr_4(&name) && fallback.is_none() {
-                fallback = Some((id, name.clone()));
-            }
-            available.push(name);
-        }
-    }
-    if let Some((id, name)) = fallback {
-        return Ok((id, name));
+    let offered: Vec<(u64, String)> = ids
+        .into_iter()
+        .zip(names)
+        .take(count as usize)
+        .filter(|(_, name)| !name.is_null())
+        // SAFETY: NUL-terminated names owned by the SDK.
+        .map(|(id, name)| (id, unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned()))
+        .collect();
+    let available: Vec<&str> = offered.iter().map(|(_, name)| name.as_str()).collect();
+    tracing::info!(wanted = wanted_version(), offered = %available.join(", "), "FidelityFX: upscaler versions offered");
+    if let Some(found) = choose(&offered, wanted_version()) {
+        return Ok(found);
     }
     Err(format!(
         "no FSR {} provider for this adapter (available: {}; VICTORY_FSR_VERSION asks for another)",
         wanted_version(),
         available.join(", ")
     ))
+}
+
+/// The version wanted among those offered, or for an FSR 4 asked and not
+/// offered the first FSR 4 offered.
+fn choose(offered: &[(u64, String)], wanted: &str) -> Option<(u64, String)> {
+    offered
+        .iter()
+        .find(|(_, name)| is_version(name, wanted))
+        .or_else(|| {
+            fsr_4_may_stand_in(wanted)
+                .then(|| offered.iter().find(|(_, name)| is_fsr_4(name)))
+                .flatten()
+        })
+        .cloned()
 }
 
 /// Puts the host backend after the title's upscaler description, in place
@@ -515,12 +541,13 @@ extern "C" fn ffxCreateContext(
         .then(|| unsafe { CStr::from_ptr(version.name) }.to_string_lossy());
     if query_code != OK
         || version.id != host.provider_id
-        || !name.as_deref().is_some_and(|n| is_fsr_4_1_2(n) || is_fsr_4(n))
+        || !name.as_deref().is_some_and(accepted_provider)
     {
         tracing::warn!(
             query_code,
             provider = name.as_deref().unwrap_or("?"),
-            "FidelityFX created a different provider than the requested 4.1.2"
+            wanted = wanted_version(),
+            "FidelityFX created a different provider than the one asked for"
         );
         // SAFETY: the PC provider just created the context with this allocator.
         unsafe { (host.destroy)(context, memory) };
@@ -780,13 +807,13 @@ fn record_dispatch(
                 jitter = ?dispatch.jitter, motion_vector_scale = ?dispatch.motion_scale,
                 pre_exposure = f32::from_bits(dispatch.settings[3]),
                 flags = format_args!("{:#x}", ctx.creation.description.flags),
-                "FidelityFX 4 recorded the title's temporal dispatch");
+                "FidelityFX recorded the title's temporal dispatch");
         });
     } else {
         once!(
             warn,
             code,
-            "FidelityFX 4 provider rejected the title dispatch"
+            "FidelityFX provider rejected the title dispatch"
         );
     }
     code
@@ -809,6 +836,20 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_fsr_3_asked_is_never_served_by_an_fsr_4() {
+        let offered = [(1, "4.1.2 *".to_owned()), (2, "3.1.5".to_owned()), (3, "2.3.4".to_owned())];
+        assert_eq!(choose(&offered, "3.1.5"), Some((2, "3.1.5".to_owned())));
+        assert_eq!(choose(&offered, "4.1.2"), Some((1, "4.1.2 *".to_owned())));
+        // An FSR 4 not offered: another FSR 4 stands in.
+        assert_eq!(choose(&offered, "4.1.1"), Some((1, "4.1.2 *".to_owned())));
+        // An FSR 3 not offered: nothing, not the FSR 4.
+        assert_eq!(choose(&offered, "3.1.9"), None);
+        assert_eq!(choose(&offered[..1], "3.1.5"), None);
+        // 3.1.5 is not 3.1.50.
+        assert_eq!(choose(&[(4, "3.1.50".to_owned())], "3.1.5"), None);
+    }
 
     #[test]
     fn validates_logical_rectangles_against_the_current_context() {
