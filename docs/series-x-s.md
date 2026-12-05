@@ -94,3 +94,11 @@ fps of the median frame, the mean of the two runs (each run's figure in the batc
 - Picture: in ultra performance FSR 3.1's edges stair-step (the roof's, a cheek against the
   dark) and the shirt's print crawls where FSR 4's stay smooth; the two are different
   upscalers, not one served for the other. The rest is for the eye (the videos).
+
+At 3840x2160 out (runs 904-907, the boat save, `quality`: drawn at 2560x1440, by turns), the card
+draws 208-212 W (median; 273-313 W at its peaks) where it drew 130-170 W at 1920x1080, and FSR 4.1.2
+still costs nothing over FSR 3.1.5: 42.8 and 42.8 fps against 42.7 and 43.2 over 65-185 s, 30.6 and
+29.9 against 30.7 and 30.8 over the boat scene. FSR 4's INT8 build on RDNA 3 costs clearly more than
+FSR 3 in other games on this card; why not here (or whether both contexts really run different
+upscalers: the provider asked is confirmed, the pictures seem to differ, Proton's `amdxc64.dll`
+logged "Replaced FSR3 with FSR4!" in runs 76-77) is not settled.
