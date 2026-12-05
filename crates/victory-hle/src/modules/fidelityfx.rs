@@ -478,6 +478,40 @@ fn pre_exposure() -> Option<f32> {
     })
 }
 
+/// The SDK's dispatch flag that makes the upscaler draw its debug view over
+/// the picture.
+const DRAW_DEBUG_VIEW: u32 = 1;
+
+/// `VICTORY_FSR_DEBUG_VIEW=1`: every upscaling asks for the upscaler's own
+/// debug view, which each provider draws its own way (to see in the picture
+/// which one runs).
+fn debug_view() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_FSR_DEBUG_VIEW").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("FidelityFX: every upscaling asks for the upscaler's debug view");
+        }
+        on
+    })
+}
+
+/// Says every 512 upscalings how many of them the title sent without a
+/// camera jitter, and the last one's: without jitter a temporal upscaler has
+/// no sub-pixel detail to rebuild.
+fn count_jitter(jitter: [f32; 2]) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static ALL: AtomicU32 = AtomicU32::new(0);
+    static ZERO: AtomicU32 = AtomicU32::new(0);
+    if jitter == [0.0, 0.0] {
+        ZERO.fetch_add(1, Ordering::Relaxed);
+    }
+    if ALL.fetch_add(1, Ordering::Relaxed) % 512 == 511 {
+        let zero = ZERO.swap(0, Ordering::Relaxed);
+        tracing::info!(zero, of = 512, last = ?jitter, "FidelityFX: upscalings without camera jitter");
+    }
+}
+
 extern "C" fn ffxCreateContext(
     context: *mut *mut c_void,
     desc: *mut Header,
@@ -798,6 +832,10 @@ fn record_dispatch(
     if let Some(pre) = pre_exposure() {
         dispatch.settings[3] = pre.to_bits();
     }
+    if debug_view() {
+        dispatch.settings[9] |= DRAW_DEBUG_VIEW;
+    }
+    count_jitter(dispatch.jitter);
     // SAFETY: the PC dispatch on host objects. The context is live and locked.
     let code = unsafe { (host.dispatch)(context, &raw mut dispatch.header) };
     if code == OK {

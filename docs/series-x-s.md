@@ -86,8 +86,10 @@ fps of the median frame, the mean of the two runs (each run's figure in the batc
 - Two runs of one setting lie up to 2.6 fps apart in the car park and up to 5 in the boat
   scene: no difference between FSR 3.1 and FSR 4.1.2 at the same size is shown by these runs;
   at every preset they are within that.
-- The car park is held by the processor: everything below native gives 51-54 fps, native
-  47-48. Native costs 4-5 fps there and 11-12 over the boat save.
+- In the car park everything below native gives 51-54 fps, native 47-48: native costs 4-5 fps
+  there and 11-12 over the boat save. (First written here as "held by the processor"; what
+  holds it is measured in the next section: the card's work that does not depend on the size
+  drawn, with the processor right behind.)
 - Over the boat save, the size drawn sets the rate: native 56, quality 65-67, balanced 68-69,
   performance 72-73, ultra performance 78-79. FSR 4.1.2 `quality` against the title's own from
   the same 1280x720: 67.0 against 68.0.
@@ -102,3 +104,78 @@ still costs nothing over FSR 3.1.5: 42.8 and 42.8 fps against 42.7 and 43.2 over
 FSR 3 in other games on this card; why not here (or whether both contexts really run different
 upscalers: the provider asked is confirmed, the pictures seem to differ, Proton's `amdxc64.dll`
 logged "Replaced FSR3 with FSR4!" in runs 76-77) is not settled.
+
+## Why the card is not at full work, and what "FSR 4.1.2" was (runs 908-928, 2026-12-05)
+
+Short car-park runs of run 864's line (`quality`, 1920x1080 out) and replays of one frame recorded
+in run 909 (`~/Games/victory-logs/rec/park-run909-idle-rec-f4`), linux-wine 1cf81a48d with two
+notes around the host library's pass (`external.rs`), `VICTORY_FSR_DEBUG_VIEW=1` and a count of
+upscalings without jitter (`fidelityfx.rs`). Tools beside the logs: `tools/idle-batch.sh` (the
+runs), `tools/card-top.py` (amdgpu_top's blocks, clocks and power beside a run). Mesa 26.3.1.
+
+**The provider "4.1.2 *" of AMD's driver DLL does not run FSR 4's network on this card.** The
+card's time of the upscaling pass (`VICTORY_GPU_TIMING=1` with
+`radv_flush_before_timestamp_write=true`: without it RADV's timestamps do not wait for the compute
+shaders launched before them, and every pass reads 0.4 ms):
+
+| Provider | DLL | 1280x720 to 1920x1080 | 2560x1440 to 3840x2160 | Runs |
+|---|---|---|---|---|
+| FSR 3.1.5 | the SDK's | 0.4 ms | 1.15 ms | 913, 915 |
+| "4.1.2 *" | AMD's driver, `amdxcffx64.dll` 2.4.0.4541 | 0.3-0.4 ms | 1.2 ms | 914, 916 |
+| "4.1.2 *" + `DXIL_SPIRV_CONFIG=wmma_rdna3_workaround` | the same | | 1.2 ms | 919 |
+| "4.1.1 *" | Proton Experimental's, 2.3.0.2913 (INT8) | 1.2 ms | 5.2 ms | 926, 920 |
+| "4.1.1 *" + the workaround | the same | | 5.2 ms | 921 |
+
+AMD's DLL holds an FSR 3 upscaler of its own (`ffxProvider_FSR3Upscale`, the `FSR3-*` passes)
+beside its INT8 providers; that it falls back to it here is the likely reading, not shown directly
+(its picture is not FSR 3.1.5's: other edges in ultra performance). With the debug view both
+"4.1.2 *" and 3.1.5 draw the same mosaic (captures of runs 909 and 910, frame 2048). So in runs
+860-907 "FSR 4.1.2" was an upscaler at FSR 3.1's cost, and the table above compared two of those
+(the same DLL and settings since 2026-11-30, so presumably every run since; not measured again). The real one, the boat
+save, `quality`, one run each against the two of before:
+
+| Out | "4.1.2 *" | FSR 3.1.5 | FSR 4.1.1 (INT8) |
+|---|---|---|---|
+| 3840x2160, 65-185 s | 42.8, 42.8 fps | 42.7, 43.2 | 35.7 (run 927) |
+| 3840x2160, the boat scene | 30.6, 29.9 | 30.7, 30.8 | 27.8 |
+| 1920x1080, 65-185 s | 67.0 (mean of two) | 64.8 | 66.9 (run 928) |
+| 1920x1080, the boat scene | 43.3 | 45.2 | 45.0 |
+
+FSR 4.1.1 costs 7 fps at 3840x2160 (4 ms a frame, the pass's own) and nothing seen at 1920x1080
+(a pass of 1.2 ms, inside the runs' spread). `play-1080p.sh` still puts AMD's DLL there; without
+it (`FSR4_LIBRARY=/none`) the prefix's 4.1.1 serves. The title sends a jitter with 94 % of its
+upscalings (28-31 of 512 without). The watermark (`FSR4_WATERMARK=1`, GE-Proton's `amdxc64.dll`
+beside `victory.exe`, `FSR4_UPGRADE=1`) was not got to work: that shim offered no FSR 4 at all
+(runs 922, 924, 925 ended at once, as asked of a version not offered).
+
+**What holds the car park at about 19 ms** (`quality`, 51-53 fps):
+
+- The frame recorded, sent without the title and without a wait between submissions, takes
+  20.6 ms on the card (median of 6 loops; with `VICTORY_CLAMP_SYNC=0`, all its barriers). In the
+  title (timelines of run 908, 15 frames each) the card runs a frame's 17 submissions for
+  17.2-17.4 ms and stands idle 2.2-2.8 ms, nearly all of it once a frame before the first large
+  submission (66 lists, 5 ms), while our threads translate that submission's lists.
+- Drawn at 640x360 (run 918) the card runs 16.1-16.2 ms and stands idle 2.9-3.6 ms: nine times
+  fewer pixels than native take 1.2 ms off the card's work and nothing off the frame. The card's
+  work that does not depend on the size is about 16 ms; the processor's chain to the frame's first
+  submission is about 19 ms and is what the frame waits for below native.
+- That work is 11,700 commands (4,606 indirect mesh draws, 1,575 draws, 2,504 dispatches,
+  2,073 barriers, 237 clamps and 363 compares of ours), 1.7 microseconds each, no costly one: the
+  costliest pipeline is our argument clamp, 1.2 ms in 237; ours together about 1.6 ms. Each command
+  waited for alone (`radv_flush_before_timestamp_write=true`) they take 85 ms: about four are in
+  the card's pipeline at a time.
+- Replays: no barriers 20.5 -> 18.8 ms (a wrong picture: the bound of what barriers can give);
+  no hash and compare passes 20.6 -> 20.4; barriers merged 20.6 -> 20.6; one submission 19.9;
+  the awake program 20.1; RADV without binning (`radv_disable_binning_gfx11`) 20.5, `nohiz` 20.9,
+  `nodcc` 20.7.
+- The card's clocks are at the top throughout (2,425 MHz, 0.95 V, run 908) at 134 W; without the
+  awake program the same (run 917: 2,428 MHz, 135 W), and the program by turns changes nothing
+  (run 923: -0.07 +- 0.09 ms). amdgpu_top without it: graphics pipe 97 %, command processor 96 %,
+  geometry engine 34 %, primitive assembly 31 %, depth block 33 %, colour block 9 %, texture pipe
+  62 %, memory 9 %. The card is busy with many small commands, not with shading: hence the power.
+
+So: no low clocks, no starving by the processor (13-15 % of the card's time), no single pass. A
+smaller picture gives no fps in the car park because the frame there is commands, on the card and
+in our translation of them; where the picture is the cost (the boat save, 3840x2160: 208-214 W) it
+does. Not measured: the same frame on Windows' driver, what bounds the title's own loop (its
+threads' code against our list calls in them), a capture at native size.

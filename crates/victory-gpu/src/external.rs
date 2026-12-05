@@ -64,7 +64,16 @@ pub fn record<R>(list: This, f: impl FnOnce(&Recording<'_>) -> R) -> Option<R> {
     let list = crate::list::thin::for_external(list)?;
     let mut out = None;
     crate::list::with_state(list, |host, state| {
+        // Two notes around the library's commands: a timing run
+        // (`VICTORY_GPU_TIMING`) sums the card's time from each to the next
+        // noted command under its first word, so "upscaling" is the
+        // library's pass and "upscaled" what the card still does behind it
+        // before the title's next command (the wait for its last writes).
+        #[cfg(feature = "diagnostics")]
+        host.note_op(|| String::from("upscaling by a host library (external)"));
         out = Some(f(&Recording(host)));
+        #[cfg(feature = "diagnostics")]
+        host.note_op(|| String::from("upscaled by a host library, up to the title's next command"));
         state.external_compute();
     });
     out
